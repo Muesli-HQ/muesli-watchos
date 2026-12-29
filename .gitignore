@@ -1,0 +1,32 @@
+# macOS & patch artifacts
+.DS_Store
+*.orig
+*.moved-aside
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.mobileprovision
+secrets/
+
+# Local-only handoffs; never force-add these to commits or PRs.
+Context/
+
+# SwiftPM & Xcode build artifacts
+.build/
+.swiftpm/
+Packages/WatchShared/.build/
+Packages/WatchShared/.swiftpm/
+DerivedData/
+build/
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Xcode user-specific state (keep project.pbxproj and xcshareddata/ tracked)
+*.xcuserstate
+xcuserdata/
+*.xcuserdatad/

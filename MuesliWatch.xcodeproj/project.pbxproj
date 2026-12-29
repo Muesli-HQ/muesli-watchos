@@ -1,0 +1,708 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		03BBDFC39145F3D3D544EEFF /* WatchRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FD3E77D90823FBEE2ED6028 /* WatchRootView.swift */; };
+		16336A8F01DDD13E06A7A7E6 /* RecordView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14B5BDF33AB3CBB05D173A4C /* RecordView.swift */; };
+		1808BA9D40BAA2FC41337520 /* MuesliWatchHarnessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58096FC81384CD01A9799E12 /* MuesliWatchHarnessApp.swift */; };
+		1B1F6585547F92BBF28A59E7 /* WatchHarnessSessionBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09F47BE330B86751FD4D57E1 /* WatchHarnessSessionBridge.swift */; };
+		1F0C1AA66A0203B232AB8897 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 352C3AC8A2D4E99034EA9F97 /* PrivacyInfo.xcprivacy */; };
+		3594EA05B71CBB73714C339E /* WatchCaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2849A79B79F1FF2B5B5F8973 /* WatchCaptureCoordinator.swift */; };
+		3BEB3A02BB1FFE9228241E0A /* WatchShared in Frameworks */ = {isa = PBXBuildFile; productRef = F4AA742492F566C18077F7B7 /* WatchShared */; };
+		3E3EA2A4AFEEDC8886F6AFAD /* MuesliWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ED0D354BACDA843467C98A4 /* MuesliWatchApp.swift */; };
+		3E6705C19F57AA8ACD7E8264 /* MuesliWatchTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FBCA936AEE384849B36F0BE /* MuesliWatchTheme.swift */; };
+		5DE095DEBC54F12D3B7C9A73 /* WatchImportCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2AEE4F15E5E55E8EC727FD /* WatchImportCoordinator.swift */; };
+		825831B877DABF46B0D7A96D /* WatchShared in Frameworks */ = {isa = PBXBuildFile; productRef = FAEB134D908D8E684B92F6EB /* WatchShared */; };
+		91B696D2AF1B71E0D70C8BBE /* WatchShared in Frameworks */ = {isa = PBXBuildFile; productRef = 8227BE9A5E8A878F63CD904A /* WatchShared */; };
+		9C6DB7A3472A7729E3294BE3 /* WatchSegmentedRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10F8437F21EC692191B2F994 /* WatchSegmentedRecorder.swift */; };
+		A18A6A71723C6970913CDA69 /* HarnessRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 320D4A999E6EC27C31C15215 /* HarnessRootView.swift */; };
+		A94673FAE3F6C55AD287E2BC /* WatchSessionBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6960DA27EB4DE3383CE31369 /* WatchSessionBridge.swift */; };
+		ABBDAE01ECF142DC22C228DC /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F81BC08305149E65DF9718D0 /* HistoryView.swift */; };
+		E1B6B0178613EA54E24E138A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1EC2A370075406B2D15F1697 /* Assets.xcassets */; };
+		E96A6FEB40CA1FF336725CB0 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 07D35FF67F49F834BE589D45 /* PrivacyInfo.xcprivacy */; };
+		ED2907E0B3CE7A13E3109564 /* WatchCaptureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 364A6ECDA85E8D25951D2184 /* WatchCaptureStore.swift */; };
+		EFA620825F40B348AAA4FFCC /* WatchCaptureStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E35099E5C0ABE789785D7C9 /* WatchCaptureStoreTests.swift */; };
+		F0045DA0327BB14D896A427C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7245570E880875FCD878D4D6 /* Assets.xcassets */; };
+		F5CCC5F1828142730CFEA9FE /* FakeTranscriptionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96A0DD21ED32CB150E47C4A /* FakeTranscriptionService.swift */; };
+		FFE542EA5F699AFB3B74B201 /* WatchImportStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D48AEECFB0FCCCAD56D8E97E /* WatchImportStore.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		37B1F7CF984C71033107A4F0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 52C1E87B9A049D59F37B4346 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D5B268A3F3DDC95C4831E938;
+			remoteInfo = MuesliWatch;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		07D35FF67F49F834BE589D45 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		09F47BE330B86751FD4D57E1 /* WatchHarnessSessionBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchHarnessSessionBridge.swift; sourceTree = "<group>"; };
+		0E35099E5C0ABE789785D7C9 /* WatchCaptureStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureStoreTests.swift; sourceTree = "<group>"; };
+		10F8437F21EC692191B2F994 /* WatchSegmentedRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSegmentedRecorder.swift; sourceTree = "<group>"; };
+		14B5BDF33AB3CBB05D173A4C /* RecordView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordView.swift; sourceTree = "<group>"; };
+		1E494DCD0026483291B9E88E /* WatchShared */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WatchShared; path = Packages/WatchShared; sourceTree = SOURCE_ROOT; };
+		1EC2A370075406B2D15F1697 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		2849A79B79F1FF2B5B5F8973 /* WatchCaptureCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureCoordinator.swift; sourceTree = "<group>"; };
+		320D4A999E6EC27C31C15215 /* HarnessRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessRootView.swift; sourceTree = "<group>"; };
+		352C3AC8A2D4E99034EA9F97 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		364A6ECDA85E8D25951D2184 /* WatchCaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureStore.swift; sourceTree = "<group>"; };
+		3BB9250CA4EBE18C48407D11 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		3ED0D354BACDA843467C98A4 /* MuesliWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuesliWatchApp.swift; sourceTree = "<group>"; };
+		58096FC81384CD01A9799E12 /* MuesliWatchHarnessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuesliWatchHarnessApp.swift; sourceTree = "<group>"; };
+		6960DA27EB4DE3383CE31369 /* WatchSessionBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSessionBridge.swift; sourceTree = "<group>"; };
+		7245570E880875FCD878D4D6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		7FBCA936AEE384849B36F0BE /* MuesliWatchTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuesliWatchTheme.swift; sourceTree = "<group>"; };
+		8FD3E77D90823FBEE2ED6028 /* WatchRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRootView.swift; sourceTree = "<group>"; };
+		929FC89C27679041EE216DE3 /* MuesliWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MuesliWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AB3FC141F8884073C5858CF1 /* MuesliWatchHarness.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MuesliWatchHarness.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B96A0DD21ED32CB150E47C4A /* FakeTranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeTranscriptionService.swift; sourceTree = "<group>"; };
+		CB2AEE4F15E5E55E8EC727FD /* WatchImportCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchImportCoordinator.swift; sourceTree = "<group>"; };
+		D48AEECFB0FCCCAD56D8E97E /* WatchImportStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchImportStore.swift; sourceTree = "<group>"; };
+		E27D8D66A27FA40D7ADA6DED /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		F1BA20926E5F8B0203E628E2 /* MuesliWatchTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MuesliWatchTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F81BC08305149E65DF9718D0 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1D4423CB20D5769A5E91FDEC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3BEB3A02BB1FFE9228241E0A /* WatchShared in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4BAFCC8CB369776A41E15DB6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				91B696D2AF1B71E0D70C8BBE /* WatchShared in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7B0AD89E149E1A564F5F225B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				825831B877DABF46B0D7A96D /* WatchShared in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		15CBE6DA2F84BF84C17ED5A5 /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				7FBCA936AEE384849B36F0BE /* MuesliWatchTheme.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		2627E07095D64F3C0733E0D4 /* Import */ = {
+			isa = PBXGroup;
+			children = (
+				B96A0DD21ED32CB150E47C4A /* FakeTranscriptionService.swift */,
+				09F47BE330B86751FD4D57E1 /* WatchHarnessSessionBridge.swift */,
+				CB2AEE4F15E5E55E8EC727FD /* WatchImportCoordinator.swift */,
+				D48AEECFB0FCCCAD56D8E97E /* WatchImportStore.swift */,
+			);
+			path = Import;
+			sourceTree = "<group>";
+		};
+		2B939B3D537459072532AB7C /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				1E494DCD0026483291B9E88E /* WatchShared */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		2E6C76463AD20F7C48A572CA /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				320D4A999E6EC27C31C15215 /* HarnessRootView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		3418BD2C70EBFD526EF63C5F = {
+			isa = PBXGroup;
+			children = (
+				43223864EF6FF1DD29B1AB5D /* MuesliWatch */,
+				9DC7F633288EE1D64B00B8FC /* MuesliWatchHarness */,
+				EB29D44BF8A22D33EB4440CB /* MuesliWatchTests */,
+				2B939B3D537459072532AB7C /* Packages */,
+				524F7B3ED3D2EF2F6D7F8363 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		43223864EF6FF1DD29B1AB5D /* MuesliWatch */ = {
+			isa = PBXGroup;
+			children = (
+				AB1BF2FC30F6508B24400FFB /* Capture */,
+				B7ADA1C4C4A470ECA2541E5C /* Connectivity */,
+				15CBE6DA2F84BF84C17ED5A5 /* Theme */,
+				A6CA59D0153457F75274E6E4 /* UI */,
+				7245570E880875FCD878D4D6 /* Assets.xcassets */,
+				3BB9250CA4EBE18C48407D11 /* Info.plist */,
+				3ED0D354BACDA843467C98A4 /* MuesliWatchApp.swift */,
+				352C3AC8A2D4E99034EA9F97 /* PrivacyInfo.xcprivacy */,
+			);
+			path = MuesliWatch;
+			sourceTree = "<group>";
+		};
+		524F7B3ED3D2EF2F6D7F8363 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				929FC89C27679041EE216DE3 /* MuesliWatch.app */,
+				AB3FC141F8884073C5858CF1 /* MuesliWatchHarness.app */,
+				F1BA20926E5F8B0203E628E2 /* MuesliWatchTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		9DC7F633288EE1D64B00B8FC /* MuesliWatchHarness */ = {
+			isa = PBXGroup;
+			children = (
+				2627E07095D64F3C0733E0D4 /* Import */,
+				2E6C76463AD20F7C48A572CA /* UI */,
+				1EC2A370075406B2D15F1697 /* Assets.xcassets */,
+				E27D8D66A27FA40D7ADA6DED /* Info.plist */,
+				58096FC81384CD01A9799E12 /* MuesliWatchHarnessApp.swift */,
+				07D35FF67F49F834BE589D45 /* PrivacyInfo.xcprivacy */,
+			);
+			path = MuesliWatchHarness;
+			sourceTree = "<group>";
+		};
+		A6CA59D0153457F75274E6E4 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				F81BC08305149E65DF9718D0 /* HistoryView.swift */,
+				14B5BDF33AB3CBB05D173A4C /* RecordView.swift */,
+				8FD3E77D90823FBEE2ED6028 /* WatchRootView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		AB1BF2FC30F6508B24400FFB /* Capture */ = {
+			isa = PBXGroup;
+			children = (
+				2849A79B79F1FF2B5B5F8973 /* WatchCaptureCoordinator.swift */,
+				364A6ECDA85E8D25951D2184 /* WatchCaptureStore.swift */,
+				10F8437F21EC692191B2F994 /* WatchSegmentedRecorder.swift */,
+			);
+			path = Capture;
+			sourceTree = "<group>";
+		};
+		B7ADA1C4C4A470ECA2541E5C /* Connectivity */ = {
+			isa = PBXGroup;
+			children = (
+				6960DA27EB4DE3383CE31369 /* WatchSessionBridge.swift */,
+			);
+			path = Connectivity;
+			sourceTree = "<group>";
+		};
+		EB29D44BF8A22D33EB4440CB /* MuesliWatchTests */ = {
+			isa = PBXGroup;
+			children = (
+				0E35099E5C0ABE789785D7C9 /* WatchCaptureStoreTests.swift */,
+			);
+			name = MuesliWatchTests;
+			path = Tests/MuesliWatchTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		D5B268A3F3DDC95C4831E938 /* MuesliWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 752370C6AA017C7D5B2BD295 /* Build configuration list for PBXNativeTarget "MuesliWatch" */;
+			buildPhases = (
+				B41677C3682115EED3A60FA7 /* Sources */,
+				F8B4FD7E6BA2D355A4D892E4 /* Resources */,
+				7B0AD89E149E1A564F5F225B /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MuesliWatch;
+			packageProductDependencies = (
+				FAEB134D908D8E684B92F6EB /* WatchShared */,
+			);
+			productName = MuesliWatch;
+			productReference = 929FC89C27679041EE216DE3 /* MuesliWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E8AA5879F1A5BD1B5CAF48A3 /* MuesliWatchHarness */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E953B29C5A87E5C81E3CC1DA /* Build configuration list for PBXNativeTarget "MuesliWatchHarness" */;
+			buildPhases = (
+				5DC980F748538A236CA8EEBE /* Sources */,
+				A02B1BB40DAA4E1366C7C43E /* Resources */,
+				4BAFCC8CB369776A41E15DB6 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MuesliWatchHarness;
+			packageProductDependencies = (
+				8227BE9A5E8A878F63CD904A /* WatchShared */,
+			);
+			productName = MuesliWatchHarness;
+			productReference = AB3FC141F8884073C5858CF1 /* MuesliWatchHarness.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F89FD3A3A65E809D21D82B8F /* MuesliWatchTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 329DBA3179F8397557A1144C /* Build configuration list for PBXNativeTarget "MuesliWatchTests" */;
+			buildPhases = (
+				7B5303FA0332BC414CB07E67 /* Sources */,
+				1D4423CB20D5769A5E91FDEC /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				ED7A6A536BB802B984CCD536 /* PBXTargetDependency */,
+			);
+			name = MuesliWatchTests;
+			packageProductDependencies = (
+				F4AA742492F566C18077F7B7 /* WatchShared */,
+			);
+			productName = MuesliWatchTests;
+			productReference = F1BA20926E5F8B0203E628E2 /* MuesliWatchTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		52C1E87B9A049D59F37B4346 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					D5B268A3F3DDC95C4831E938 = {
+						DevelopmentTeam = 58W55QJ567;
+						ProvisioningStyle = Automatic;
+					};
+					E8AA5879F1A5BD1B5CAF48A3 = {
+						DevelopmentTeam = 58W55QJ567;
+						ProvisioningStyle = Automatic;
+					};
+					F89FD3A3A65E809D21D82B8F = {
+						DevelopmentTeam = 58W55QJ567;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 0F37A24CCC5598D8AD946385 /* Build configuration list for PBXProject "MuesliWatch" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 3418BD2C70EBFD526EF63C5F;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				108ACC0AE45FFFE0DE070ADE /* XCLocalSwiftPackageReference "Packages/WatchShared" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 524F7B3ED3D2EF2F6D7F8363 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D5B268A3F3DDC95C4831E938 /* MuesliWatch */,
+				E8AA5879F1A5BD1B5CAF48A3 /* MuesliWatchHarness */,
+				F89FD3A3A65E809D21D82B8F /* MuesliWatchTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A02B1BB40DAA4E1366C7C43E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E1B6B0178613EA54E24E138A /* Assets.xcassets in Resources */,
+				E96A6FEB40CA1FF336725CB0 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F8B4FD7E6BA2D355A4D892E4 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F0045DA0327BB14D896A427C /* Assets.xcassets in Resources */,
+				1F0C1AA66A0203B232AB8897 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5DC980F748538A236CA8EEBE /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F5CCC5F1828142730CFEA9FE /* FakeTranscriptionService.swift in Sources */,
+				A18A6A71723C6970913CDA69 /* HarnessRootView.swift in Sources */,
+				1808BA9D40BAA2FC41337520 /* MuesliWatchHarnessApp.swift in Sources */,
+				1B1F6585547F92BBF28A59E7 /* WatchHarnessSessionBridge.swift in Sources */,
+				5DE095DEBC54F12D3B7C9A73 /* WatchImportCoordinator.swift in Sources */,
+				FFE542EA5F699AFB3B74B201 /* WatchImportStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7B5303FA0332BC414CB07E67 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EFA620825F40B348AAA4FFCC /* WatchCaptureStoreTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B41677C3682115EED3A60FA7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				ABBDAE01ECF142DC22C228DC /* HistoryView.swift in Sources */,
+				3E3EA2A4AFEEDC8886F6AFAD /* MuesliWatchApp.swift in Sources */,
+				3E6705C19F57AA8ACD7E8264 /* MuesliWatchTheme.swift in Sources */,
+				16336A8F01DDD13E06A7A7E6 /* RecordView.swift in Sources */,
+				3594EA05B71CBB73714C339E /* WatchCaptureCoordinator.swift in Sources */,
+				ED2907E0B3CE7A13E3109564 /* WatchCaptureStore.swift in Sources */,
+				03BBDFC39145F3D3D544EEFF /* WatchRootView.swift in Sources */,
+				9C6DB7A3472A7729E3294BE3 /* WatchSegmentedRecorder.swift in Sources */,
+				A94673FAE3F6C55AD287E2BC /* WatchSessionBridge.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		ED7A6A536BB802B984CCD536 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D5B268A3F3DDC95C4831E938 /* MuesliWatch */;
+			targetProxy = 37B1F7CF984C71033107A4F0 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1CF7B0F27C8E386D2A55A3A8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.phequals7.muesli.watch.tests;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Muesli.app/Muesli";
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		A77D7EE2E16CF8868698B684 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 58W55QJ567;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
+		C57A3EB511960AE01EA0870D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = 58W55QJ567;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		CAAF24C9AC1BBFDCF1B6C79B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MuesliWatch/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.phequals7.muesli.watch;
+				PRODUCT_NAME = Muesli;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
+		DF0A593DAA6D21679BBF719A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MuesliWatch/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.phequals7.muesli.watch;
+				PRODUCT_NAME = Muesli;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		E8FC383BA14DB3001B070861 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.phequals7.muesli.watch.tests;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Muesli.app/Muesli";
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
+		EDDAA525A4334C54B22ACA52 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MuesliWatchHarness/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.phequals7.muesli.watchharness;
+				PRODUCT_NAME = MuesliWatchHarness;
+				SDKROOT = iphoneos;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		FB358A895D9F93DCAAB6A9A0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MuesliWatchHarness/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.phequals7.muesli.watchharness;
+				PRODUCT_NAME = MuesliWatchHarness;
+				SDKROOT = iphoneos;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0F37A24CCC5598D8AD946385 /* Build configuration list for PBXProject "MuesliWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C57A3EB511960AE01EA0870D /* Debug */,
+				A77D7EE2E16CF8868698B684 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		329DBA3179F8397557A1144C /* Build configuration list for PBXNativeTarget "MuesliWatchTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1CF7B0F27C8E386D2A55A3A8 /* Debug */,
+				E8FC383BA14DB3001B070861 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		752370C6AA017C7D5B2BD295 /* Build configuration list for PBXNativeTarget "MuesliWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DF0A593DAA6D21679BBF719A /* Debug */,
+				CAAF24C9AC1BBFDCF1B6C79B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E953B29C5A87E5C81E3CC1DA /* Build configuration list for PBXNativeTarget "MuesliWatchHarness" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FB358A895D9F93DCAAB6A9A0 /* Debug */,
+				EDDAA525A4334C54B22ACA52 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		108ACC0AE45FFFE0DE070ADE /* XCLocalSwiftPackageReference "Packages/WatchShared" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/WatchShared;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		8227BE9A5E8A878F63CD904A /* WatchShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WatchShared;
+		};
+		F4AA742492F566C18077F7B7 /* WatchShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WatchShared;
+		};
+		FAEB134D908D8E684B92F6EB /* WatchShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WatchShared;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 52C1E87B9A049D59F37B4346 /* Project object */;
+}

@@ -1,0 +1,101 @@
+name: MuesliWatch
+options:
+  bundleIdPrefix: com.phequals7
+  deploymentTarget:
+    watchOS: "10.0"
+    iOS: "17.0"
+  developmentLanguage: en
+  generateEmptyDirectories: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: 58W55QJ567
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: true
+
+packages:
+  WatchShared:
+    path: Packages/WatchShared
+
+targets:
+  MuesliWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: MuesliWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.phequals7.muesli.watch
+        PRODUCT_NAME: Muesli
+        INFOPLIST_FILE: MuesliWatch/Info.plist
+        WATCHOS_DEPLOYMENT_TARGET: "10.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - package: WatchShared
+
+  MuesliWatchTests:
+    type: bundle.unit-test
+    platform: watchOS
+    sources:
+      - path: Tests/MuesliWatchTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.phequals7.muesli.watch.tests
+        GENERATE_INFOPLIST_FILE: true
+        WATCHOS_DEPLOYMENT_TARGET: "10.0"
+        # The app product is Muesli.app (PRODUCT_NAME: Muesli); xcodegen's
+        # default TEST_HOST derives from the target name instead.
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Muesli.app/Muesli"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: MuesliWatch
+      - package: WatchShared
+
+  MuesliWatchHarness:
+    type: application
+    platform: iOS
+    sources:
+      - path: MuesliWatchHarness
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.phequals7.muesli.watchharness
+        PRODUCT_NAME: MuesliWatchHarness
+        INFOPLIST_FILE: MuesliWatchHarness/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - package: WatchShared
+
+schemes:
+  MuesliWatch:
+    build:
+      targets:
+        MuesliWatch: all
+        MuesliWatchTests: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - MuesliWatchTests
+    archive:
+      config: Release
+
+  MuesliWatchHarness:
+    build:
+      targets:
+        MuesliWatchHarness: all
+    run:
+      config: Debug
+    archive:
+      config: Release

@@ -1,0 +1,195 @@
+import Foundation
+
+/// In-memory transport used by tests (and by nothing in production). It
+/// models Watch Connectivity semantics closely enough to test the protocol:
+///
+/// - Reliable envelopes and files queue durably while "disconnected" and
+///   deliver in order when connectivity returns.
+/// - Context publishes are replaceable: only the latest context survives.
+/// - Delivery can be duplicated or reordered for fault-injection tests.
+public final class MockWatchTransportHub {
+    public struct RoutedFile: Sendable, Equatable {
+        public let file: WatchFilePayload
+        public let envelope: WatchTransportEnvelope
+    }
+
+    public private(set) var pendingWatchToPhone: [Item] = []
+    public private(set) var pendingPhoneToWatch: [Item] = []
+    public private(set) var latestPhoneContext: WatchTransportEnvelope?
+
+    public var isConnected = true
+    /// Guards against reentrant delivery: items routed mid-delivery are
+    /// drained by the active delivery loop instead.
+    private var isDelivering = false
+
+    public var watchReceiver: (any WatchTransportReceiver)?
+    public var phoneReceiver: (any WatchTransportReceiver)?
+
+    public enum Item: Sendable, Equatable {
+        case envelope(WatchTransportEnvelope)
+        case file(RoutedFile)
+    }
+
+    public init() {}
+
+    // MARK: - Sinks
+
+    public func makeWatchSink() -> WatchTransportSink {
+        Sink { [weak self] item in
+            self?.route(item, direction: .watchToPhone)
+        } publishContext: { _ in
+            // The Watch never publishes context.
+        }
+    }
+
+    public func makePhoneSink() -> WatchTransportSink {
+        Sink { [weak self] item in
+            self?.route(item, direction: .phoneToWatch)
+        } publishContext: { [weak self] envelope in
+            // Replaceable: latest wins, delivered immediately.
+            self?.latestPhoneContext = envelope
+            if self?.isConnected == true {
+                self?.watchReceiver?.receive(envelope)
+            }
+        }
+    }
+
+    private enum Direction {
+        case watchToPhone
+        case phoneToWatch
+    }
+
+    private func route(_ item: Item, direction: Direction) {
+        switch direction {
+        case .watchToPhone:
+            pendingWatchToPhone.append(item)
+        case .phoneToWatch:
+            pendingPhoneToWatch.append(item)
+        }
+        if isConnected, !isDelivering {
+            deliverPending()
+        }
+    }
+
+    // MARK: - Delivery
+
+    /// Delivers everything queued, oldest first, until both queues are
+    /// quiescent (items routed mid-delivery are drained by the same loop).
+    public func deliverPending() {
+        guard !isDelivering else { return }
+        isDelivering = true
+        defer { isDelivering = false }
+        while !pendingWatchToPhone.isEmpty || !pendingPhoneToWatch.isEmpty {
+            if !pendingWatchToPhone.isEmpty {
+                let items = pendingWatchToPhone
+                pendingWatchToPhone.removeAll()
+                deliver(items, to: phoneReceiver)
+            }
+            if !pendingPhoneToWatch.isEmpty {
+                let items = pendingPhoneToWatch
+                pendingPhoneToWatch.removeAll()
+                deliver(items, to: watchReceiver)
+            }
+        }
+    }
+
+    /// Delivers only the Watch → phone queue. Receipts emitted during
+    /// delivery stay queued for the Watch, allowing lost-receipt tests.
+    public func deliverPendingWatchToPhone() {
+        guard !isDelivering else { return }
+        isDelivering = true
+        defer { isDelivering = false }
+        let items = pendingWatchToPhone
+        pendingWatchToPhone.removeAll()
+        deliver(items, to: phoneReceiver)
+    }
+
+    /// Delivers only the phone → Watch queue.
+    public func deliverPendingPhoneToWatch() {
+        guard !isDelivering else { return }
+        isDelivering = true
+        defer { isDelivering = false }
+        let items = pendingPhoneToWatch
+        pendingPhoneToWatch.removeAll()
+        deliver(items, to: watchReceiver)
+    }
+
+    /// Fault injection: deliver the oldest item twice, then the rest.
+    public func deliverPendingDuplicatingFirst() {
+        duplicateFirst(&pendingWatchToPhone)
+        duplicateFirst(&pendingPhoneToWatch)
+        deliverPending()
+    }
+
+    /// Fault injection: deliver queued items newest first.
+    public func deliverPendingReordered() {
+        pendingWatchToPhone.reverse()
+        pendingPhoneToWatch.reverse()
+        deliverPending()
+    }
+
+    public func reset() {
+        pendingWatchToPhone.removeAll()
+        pendingPhoneToWatch.removeAll()
+        latestPhoneContext = nil
+    }
+
+    /// Fault injection: drops everything queued for the Watch (e.g. lost
+    /// receipts) without delivering it.
+    public func dropPendingPhoneToWatch() {
+        pendingPhoneToWatch.removeAll()
+    }
+
+    /// Fault injection: drops everything queued for the phone.
+    public func dropPendingWatchToPhone() {
+        pendingWatchToPhone.removeAll()
+    }
+
+    private func duplicateFirst(_ queue: inout [Item]) {
+        guard let first = queue.first else { return }
+        queue.insert(first, at: 1)
+    }
+
+    private func deliver(_ items: [Item], to receiver: (any WatchTransportReceiver)?) {
+        guard let receiver else { return }
+        for item in items {
+            switch item {
+            case .envelope(let envelope):
+                receiver.receive(envelope)
+            case .file(let routed):
+                receiver.receiveFile(routed.file, envelope: routed.envelope)
+            }
+        }
+    }
+
+    private final class Sink: WatchTransportSink, @unchecked Sendable {
+        let router: (Item) -> Void
+        let contextPublisher: (WatchTransportEnvelope) -> Void
+
+        init(
+            router: @escaping (Item) -> Void,
+            publishContext: @escaping (WatchTransportEnvelope) -> Void
+        ) {
+            self.router = router
+            self.contextPublisher = publishContext
+        }
+
+        func enqueueReliable(_ envelope: WatchTransportEnvelope) {
+            router(.envelope(envelope))
+        }
+
+        func enqueueFile(_ file: WatchFilePayload, envelope: WatchTransportEnvelope) {
+            router(.file(RoutedFile(file: file, envelope: envelope)))
+        }
+
+        func publishContext(_ envelope: WatchTransportEnvelope) {
+            contextPublisher(envelope)
+        }
+
+        func sendImmediate(_ envelope: WatchTransportEnvelope) {
+            // Immediate delivery is a reachability optimization; the mock
+            // treats it as reliable so tests stay deterministic.
+            router(.envelope(envelope))
+        }
+    }
+}
