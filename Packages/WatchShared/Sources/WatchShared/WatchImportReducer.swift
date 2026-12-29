@@ -47,15 +47,15 @@ public struct WatchImportJob: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Expected segment indices minus verified ones. Only meaningful once
-    /// the final manifest has declared the expected count.
+    /// the final manifest has declared a positive expected count.
     public var missingSegmentIndices: [Int] {
-        guard let expectedSegmentCount else { return [] }
+        guard let expectedSegmentCount, expectedSegmentCount > 0 else { return [] }
         return (0..<expectedSegmentCount).filter { verifiedSegments[$0] == nil }
     }
 
     public var allExpectedSegmentsVerified: Bool {
-        guard let expectedSegmentCount else { return false }
-        return verifiedSegments.count >= expectedSegmentCount
+        guard let expectedSegmentCount, expectedSegmentCount > 0 else { return false }
+        return missingSegmentIndices.isEmpty
     }
 }
 
@@ -76,6 +76,9 @@ public enum WatchImportEvent: Sendable, Equatable {
     case transcriptionStarted
     /// Transcription produced a terminal result.
     case transcriptionFinished(WatchResultSummary)
+    /// Re-queues a failed job whose segments are still durably staged so
+    /// iPhone transcription can be retried cleanly.
+    case retryTranscription
     /// Job-level failure (bad payload, storage error, engine failure).
     case failed(reason: String)
 }
@@ -107,8 +110,48 @@ public enum WatchImportReducer {
                     issuedAt: now
                 ))]
             }
-            // Terminal jobs ignore late manifests — the result stands.
-            guard !job.state.isTerminal else { return [] }
+            // Terminal jobs stay immutable; however, if the Watch lost its
+            // import receipt or terminal summary and re-announces the final
+            // manifest for an already-verified job, re-emit the durable
+            // import receipt (and cached terminal result) so the Watch can
+            // delete local audio and converge instead of looping forever.
+            if job.state.isTerminal {
+                guard manifest.isFinal, job.allExpectedSegmentsVerified else { return [] }
+                var effects: [WatchImportEffect] = [
+                    .sendReceipt(WatchTransferReceipt(
+                        subject: .importComplete(captureID: job.captureID),
+                        verdict: .accepted,
+                        reason: .duplicateAccepted,
+                        issuedAt: now
+                    ))
+                ]
+                if let summary = job.result {
+                    effects.append(.publishResult(summary))
+                }
+                return effects
+            }
+
+            // Jobs already queued or transcribing keep their current state,
+            // but re-emit the durable import receipt and progress status if
+            // the Watch re-announces the final manifest after a lost receipt.
+            if job.state == .queued || job.state == .transcribing {
+                guard manifest.isFinal, job.allExpectedSegmentsVerified else { return [] }
+                let phase: WatchCaptureStatusUpdate.RemotePhase =
+                    job.state == .transcribing ? .transcribing : .imported
+                return [
+                    .sendReceipt(WatchTransferReceipt(
+                        subject: .importComplete(captureID: job.captureID),
+                        verdict: .accepted,
+                        reason: .duplicateAccepted,
+                        issuedAt: now
+                    )),
+                    .sendStatus(WatchCaptureStatusUpdate(
+                        captureID: job.captureID,
+                        phase: phase,
+                        updatedAt: now
+                    ))
+                ]
+            }
 
             job.manifest = manifest
             if manifest.isFinal, let expected = manifest.expectedFinalSegmentCount {
@@ -202,6 +245,14 @@ public enum WatchImportReducer {
             job.updatedAt = now
             return [.persist, .publishResult(summary)]
 
+        case .retryTranscription:
+            guard job.state == .failed, job.allExpectedSegmentsVerified else { return [] }
+            job.state = .queued
+            job.failureReason = nil
+            job.result = nil
+            job.updatedAt = now
+            return [.persist]
+
         case .failed(let reason):
             guard !job.state.isTerminal else { return [] }
             job.state = .failed
@@ -235,18 +286,18 @@ public enum WatchImportReducer {
         guard job.state == .receiving || job.state == .staged else { return [] }
 
         if job.allExpectedSegmentsVerified {
-            let receipt = WatchTransferReceipt(
-                subject: .importComplete(captureID: job.captureID),
-                verdict: .accepted,
-                reason: .verified,
-                issuedAt: now
-            )
             let status = WatchCaptureStatusUpdate(
                 captureID: job.captureID,
                 phase: .imported,
                 updatedAt: now
             )
             if job.state != .staged {
+                let receipt = WatchTransferReceipt(
+                    subject: .importComplete(captureID: job.captureID),
+                    verdict: .accepted,
+                    reason: .verified,
+                    issuedAt: now
+                )
                 job.state = .staged
                 job.updatedAt = now
                 return [.persist, .sendReceipt(receipt), .sendStatus(status)]
@@ -256,7 +307,13 @@ public enum WatchImportReducer {
             // path) — its earlier copy may have been lost in transit, and
             // the Watch cannot delete local audio without it.
             guard allowRepair else { return [] }
-            return [.sendReceipt(receipt), .sendStatus(status)]
+            let duplicateReceipt = WatchTransferReceipt(
+                subject: .importComplete(captureID: job.captureID),
+                verdict: .accepted,
+                reason: .duplicateAccepted,
+                issuedAt: now
+            )
+            return [.sendReceipt(duplicateReceipt), .sendStatus(status)]
         }
 
         // Final manifest known but segments missing → durable repair.

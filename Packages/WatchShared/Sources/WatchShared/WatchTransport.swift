@@ -13,6 +13,14 @@ public struct WatchFilePayload: Sendable, Equatable {
     }
 }
 
+/// Errors surfaced by immediate message transport attempts.
+public enum WatchTransportError: Error, Sendable, Equatable {
+    /// The counterpart is not currently reachable for `sendMessage`.
+    case notReachable
+    /// A reply arrived but could not be decoded into a `WatchTransportEnvelope`.
+    case invalidReply
+}
+
 /// Outbound transport surface. Each app target implements this over
 /// `WCSession`:
 /// - `enqueueReliable` → `transferUserInfo` (durable, ordered, background)
@@ -27,6 +35,23 @@ public protocol WatchTransportSink: AnyObject, Sendable {
     func enqueueFile(_ file: WatchFilePayload, envelope: WatchTransportEnvelope)
     func publishContext(_ envelope: WatchTransportEnvelope)
     func sendImmediate(_ envelope: WatchTransportEnvelope)
+    func sendImmediate(
+        _ envelope: WatchTransportEnvelope,
+        fallbackToReliable: Bool,
+        replyHandler: (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+    )
+}
+
+public extension WatchTransportSink {
+    /// Backward-compatible default for transports that do not yet implement
+    /// reply-handler messaging.
+    func sendImmediate(
+        _ envelope: WatchTransportEnvelope,
+        fallbackToReliable: Bool,
+        replyHandler: (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+    ) {
+        sendImmediate(envelope)
+    }
 }
 
 /// Inbound transport surface: the connectivity bridge in each app target

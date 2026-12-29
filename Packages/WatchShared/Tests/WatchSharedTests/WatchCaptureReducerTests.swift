@@ -27,11 +27,14 @@ final class WatchCaptureReducerTests: XCTestCase {
         }
     }
 
-    func testRecordingLifecycleQueuesFinalManifestAndSegments() {
+    func testRecordingLifecycleQueuesFinalManifestWithoutDuplicateSegmentSends() {
         var record = makeRecord()
         finalizeTwoSegments(&record)
         XCTAssertEqual(record.state, .recording)
+        XCTAssertEqual(record.dispatchedSegmentIndices, [0, 1])
 
+        // Segments 0 and 1 were already dispatched when finalized; finishing
+        // recording must send the final manifest without re-sending them.
         let effects = WatchCaptureReducer.reduce(
             &record,
             .recordingFinished(expectedSegmentCount: 2, endedAt: Date(), durationSeconds: 61)
@@ -46,8 +49,42 @@ final class WatchCaptureReducerTests: XCTestCase {
                 if case .sendSegment = effect { return true }
                 return false
             }.count,
-            2
+            0
         )
+    }
+
+    func testRecordingFinishedDispatchesOnlyUndispatchedSegments() {
+        var record = makeRecord()
+        finalizeTwoSegments(&record)
+        // Simulate a segment that has not yet been dispatched (e.g. legacy persisted record).
+        record.dispatchedSegmentIndices.remove(1)
+
+        let effects = WatchCaptureReducer.reduce(
+            &record,
+            .recordingFinished(expectedSegmentCount: 2, endedAt: Date(), durationSeconds: 61)
+        )
+
+        XCTAssertTrue(effects.contains(.sendManifest(captureID: record.id)))
+        XCTAssertFalse(effects.contains(.sendSegment(captureID: record.id, index: 0)))
+        XCTAssertTrue(effects.contains(.sendSegment(captureID: record.id, index: 1)))
+        XCTAssertEqual(record.dispatchedSegmentIndices, [0, 1])
+    }
+
+    func testLegacyRecordJSONDecodesWithoutDispatchedSegmentIndices() throws {
+        var record = makeRecord()
+        finalizeTwoSegments(&record)
+        let encoded = try WatchCoders.encoder.encode(record)
+        var jsonObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        jsonObject.removeValue(forKey: "dispatchedSegmentIndices")
+        let legacyData = try JSONSerialization.data(withJSONObject: jsonObject)
+
+        let decoded = try WatchCoders.decoder.decode(WatchCaptureRecord.self, from: legacyData)
+        XCTAssertEqual(decoded.id, record.id)
+        XCTAssertEqual(decoded.segments.count, 2)
+        XCTAssertTrue(decoded.dispatchedSegmentIndices.isEmpty)
+        XCTAssertEqual(decoded.undispatchedTransferIndices, [0, 1])
     }
 
     func testDuplicateSegmentFinalizeIsIdempotent() {
@@ -245,5 +282,190 @@ final class WatchCaptureReducerTests: XCTestCase {
         XCTAssertEqual(record.state, .queued)
         XCTAssertTrue(record.manifest.isFinal)
         XCTAssertTrue(effects.contains(.sendManifest(captureID: record.id)))
+        // Segments were already dispatched on finalize; no duplicate send.
+        XCTAssertFalse(effects.contains { effect in
+            if case .sendSegment = effect { return true }
+            return false
+        })
+    }
+
+    func testRelaunchSkipsActiveInFlightTransferIndices() {
+        var record = makeRecord()
+        finalizeTwoSegments(&record)
+        _ = WatchCaptureReducer.reduce(
+            &record,
+            .recordingFinished(expectedSegmentCount: 2, endedAt: Date(), durationSeconds: 61)
+        )
+
+        let effects = WatchCaptureReducer.reduce(
+            &record,
+            .relaunch(now: Date(), activeTransferIndices: [0])
+        )
+
+        XCTAssertTrue(effects.contains(.sendManifest(captureID: record.id)))
+        XCTAssertFalse(effects.contains(.sendSegment(captureID: record.id, index: 0)))
+        XCTAssertTrue(effects.contains(.sendSegment(captureID: record.id, index: 1)))
+    }
+
+    func testRemoteCaptureLifecycleTransitionsCleanlyOnAckAndResult() {
+        let captureID = UUID()
+        let manifest = WatchCaptureManifest(
+            captureID: captureID,
+            kind: .quickDictation,
+            captureDevice: .pairedIPhoneMicrophone,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            source: .watchRemoteIPhone
+        )
+        var record = WatchCaptureRecord(manifest: manifest)
+        record.state = .queued
+        XCTAssertTrue(record.isRemoteIPhoneCapture)
+        XCTAssertFalse(record.retainsLocalAudio)
+
+        let startAck = WatchRemoteCommandAck(
+            commandID: UUID(),
+            captureID: captureID,
+            action: .startRecording,
+            accepted: true,
+            reason: .started
+        )
+        let started = WatchCaptureReducer.reduce(&record, .remoteCommandAck(startAck))
+        XCTAssertEqual(started, [.persist])
+        XCTAssertEqual(record.state, .recording)
+
+        // Duplicate start ack is absorbed.
+        XCTAssertTrue(WatchCaptureReducer.reduce(&record, .remoteCommandAck(startAck)).isEmpty)
+
+        // Transient unreachable stop rejection keeps capture active.
+        let transientStopFail = WatchRemoteCommandAck(
+            commandID: UUID(),
+            captureID: captureID,
+            action: .stopRecording,
+            accepted: false,
+            reason: .backgroundUnavailable
+        )
+        XCTAssertTrue(WatchCaptureReducer.reduce(&record, .remoteCommandAck(transientStopFail)).isEmpty)
+        XCTAssertEqual(record.state, .recording)
+
+        // Confirmed stop advances to imported.
+        let stopAck = WatchRemoteCommandAck(
+            commandID: UUID(),
+            captureID: captureID,
+            action: .stopRecording,
+            accepted: true,
+            reason: .stopped
+        )
+        _ = WatchCaptureReducer.reduce(&record, .remoteCommandAck(stopAck))
+        XCTAssertEqual(record.state, .imported)
+        XCTAssertTrue(record.manifest.isFinal)
+
+        // Terminal summary completes record and fills authoritative metadata.
+        let summary = WatchResultSummary(
+            captureID: captureID,
+            kind: .quickDictation,
+            source: .watchRemoteIPhone,
+            terminalState: .completed,
+            resolvedTitle: "Remote Note",
+            durationSeconds: 18,
+            wordCount: 5,
+            transcriptPreview: "captured on iphone",
+            updatedAt: Date(timeIntervalSince1970: 1_050)
+        )
+        _ = WatchCaptureReducer.reduce(&record, .resultReceived(summary))
+        XCTAssertEqual(record.state, .completed)
+        XCTAssertEqual(record.manifest.durationSeconds, 18)
+        XCTAssertEqual(record.manifest.title, "Remote Note")
+    }
+
+    func testRemoteCaptureRejectionAndCancelAndRelaunch() {
+        let captureID = UUID()
+        let manifest = WatchCaptureManifest(
+            captureID: captureID,
+            kind: .meeting,
+            captureDevice: .pairedIPhoneMicrophone,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            source: .watchRemoteIPhone
+        )
+
+        // Start rejected → failed with reason.
+        var rejected = WatchCaptureRecord(manifest: manifest)
+        rejected.state = .queued
+        _ = WatchCaptureReducer.reduce(&rejected, .remoteCommandAck(WatchRemoteCommandAck(
+            commandID: UUID(),
+            captureID: captureID,
+            action: .startRecording,
+            accepted: false,
+            reason: .phoneBusy
+        )))
+        XCTAssertEqual(rejected.state, .failed)
+        XCTAssertEqual(rejected.failureReason, WatchRemoteCommandAck.Reason.phoneBusy.rawValue)
+
+        // Unacked remote start fails on relaunch; active remote recording stays alive on relaunch.
+        var unacked = WatchCaptureRecord(manifest: manifest)
+        unacked.state = .queued
+        _ = WatchCaptureReducer.reduce(&unacked, .relaunch(now: Date()))
+        XCTAssertEqual(unacked.state, .failed)
+        XCTAssertEqual(unacked.failureReason, "interrupted")
+
+        var active = WatchCaptureRecord(manifest: manifest)
+        active.state = .recording
+        let activeRelaunch = WatchCaptureReducer.reduce(&active, .relaunch(now: Date()))
+        XCTAssertTrue(activeRelaunch.isEmpty)
+        XCTAssertEqual(active.state, .recording)
+
+        // Accepted cancel transitions to failed with "cancelled".
+        _ = WatchCaptureReducer.reduce(&active, .remoteCommandAck(WatchRemoteCommandAck(
+            commandID: UUID(),
+            captureID: captureID,
+            action: .cancelRecording,
+            accepted: true,
+            reason: .cancelled
+        )))
+        XCTAssertEqual(active.state, .failed)
+        XCTAssertEqual(active.failureReason, "cancelled")
+    }
+
+    func testFailedRecordUpgradesToCompletedOnRetrySummary() {
+        var record = makeRecord()
+        finalizeTwoSegments(&record)
+        _ = WatchCaptureReducer.reduce(
+            &record,
+            .recordingFinished(expectedSegmentCount: 2, endedAt: Date(), durationSeconds: 61)
+        )
+        _ = WatchCaptureReducer.reduce(&record, .receipt(WatchTransferReceipt(
+            subject: .importComplete(captureID: record.id),
+            verdict: .accepted,
+            reason: .verified
+        )))
+        let failedSummary = WatchResultSummary(
+            captureID: record.id,
+            kind: .quickDictation,
+            source: .watch,
+            terminalState: .failed,
+            resolvedTitle: "Quick Dictation",
+            durationSeconds: 61,
+            wordCount: 0,
+            failureReason: "engineBusy",
+            updatedAt: Date(timeIntervalSince1970: 1_500)
+        )
+        _ = WatchCaptureReducer.reduce(&record, .resultReceived(failedSummary))
+        XCTAssertEqual(record.state, .failed)
+        XCTAssertEqual(record.failureReason, "engineBusy")
+
+        let retriedSummary = WatchResultSummary(
+            captureID: record.id,
+            kind: .quickDictation,
+            source: .watch,
+            terminalState: .completed,
+            resolvedTitle: "Quick Dictation",
+            durationSeconds: 61,
+            wordCount: 12,
+            transcriptPreview: "retried transcript",
+            updatedAt: Date(timeIntervalSince1970: 2_000)
+        )
+        let effects = WatchCaptureReducer.reduce(&record, .resultReceived(retriedSummary))
+        XCTAssertEqual(effects, [.persist])
+        XCTAssertEqual(record.state, .completed)
+        XCTAssertNil(record.failureReason)
+        XCTAssertEqual(record.result, retriedSummary)
     }
 }

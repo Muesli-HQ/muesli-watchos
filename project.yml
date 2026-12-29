@@ -30,8 +30,10 @@ targets:
       - path: MuesliWatch
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.phequals7.muesli.watch
+        PRODUCT_BUNDLE_IDENTIFIER: com.phequals7.muesli.watchharness.watch
         PRODUCT_NAME: Muesli
+        MUESLI_DISPLAY_NAME: Muesli
+        MUESLI_COMPANION_BUNDLE_IDENTIFIER: com.phequals7.muesli.watchharness
         INFOPLIST_FILE: MuesliWatch/Info.plist
         WATCHOS_DEPLOYMENT_TARGET: "10.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -47,7 +49,7 @@ targets:
       - path: Tests/MuesliWatchTests
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.phequals7.muesli.watch.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.phequals7.muesli.watchharness.watch.tests
         GENERATE_INFOPLIST_FILE: true
         WATCHOS_DEPLOYMENT_TARGET: "10.0"
         # The app product is Muesli.app (PRODUCT_NAME: Muesli); xcodegen's
@@ -75,6 +77,8 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: YES
     dependencies:
       - package: WatchShared
+      - target: MuesliWatch
+        embed: true
 
 schemes:
   MuesliWatch:

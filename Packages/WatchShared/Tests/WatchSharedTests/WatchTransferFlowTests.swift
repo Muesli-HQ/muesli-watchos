@@ -17,10 +17,14 @@ final class WatchTransferFlowTests: XCTestCase {
         let results = Box<[WatchResultSummary]>([])
         let stagedCaptureIDs = Box<[UUID]>([])
         let availability = Box<[WatchPhoneAvailability]>([])
+        let remoteAcks = Box<[WatchRemoteCommandAck]>([])
         let watch: WatchTransferSession
         let phone: WatchImportSession
 
-        init() {
+        init(
+            onRemoteCommand: (@Sendable (WatchRemoteCommand) -> WatchRemoteCommandAck)? = nil,
+            onRemoteCommandAsync: (@Sendable (WatchRemoteCommand) async -> WatchRemoteCommandAck)? = nil
+        ) {
             let segments = segments
             let deletedAudio = deletedAudio
             let watchRecords = watchRecords
@@ -29,6 +33,7 @@ final class WatchTransferFlowTests: XCTestCase {
             let results = results
             let stagedCaptureIDs = stagedCaptureIDs
             let availability = availability
+            let remoteAcks = remoteAcks
 
             watch = WatchTransferSession(
                 sink: hub.makeWatchSink(),
@@ -37,7 +42,8 @@ final class WatchTransferFlowTests: XCTestCase {
                 },
                 persist: { newRecords in watchRecords.mutate { $0 = newRecords } },
                 audioDeletion: { captureID in deletedAudio.mutate { $0.append(captureID) } },
-                availability: { value in availability.mutate { $0.append(value) } }
+                availability: { value in availability.mutate { $0.append(value) } },
+                remoteCommandAck: { ack in remoteAcks.mutate { $0.append(ack) } }
             )
             phone = WatchImportSession(
                 sink: hub.makePhoneSink(),
@@ -47,7 +53,9 @@ final class WatchTransferFlowTests: XCTestCase {
                 },
                 persist: { newJobs in jobs.mutate { $0 = newJobs } },
                 onResult: { summary in results.mutate { $0.append(summary) } },
-                onStaged: { captureID in stagedCaptureIDs.mutate { $0.append(captureID) } }
+                onStaged: { captureID in stagedCaptureIDs.mutate { $0.append(captureID) } },
+                onRemoteCommand: onRemoteCommand,
+                onRemoteCommandAsync: onRemoteCommandAsync
             )
             hub.watchReceiver = watch
             hub.phoneReceiver = phone
@@ -55,10 +63,9 @@ final class WatchTransferFlowTests: XCTestCase {
 
         func recordTwoSegmentQuickNote() -> WatchCaptureRecord {
             let record = watch.startCapture(kind: .quickDictation)
-            var data: [Int: Data] = [:]
             for index in 0..<2 {
                 let bytes = TestFixtures.segmentData(index: index)
-                data[index] = bytes
+                segments.mutate { $0[record.id, default: [:]][index] = bytes }
                 watch.apply(
                     .segmentFinalized(TestFixtures.descriptor(
                         captureID: record.id,
@@ -69,7 +76,6 @@ final class WatchTransferFlowTests: XCTestCase {
                     captureID: record.id
                 )
             }
-            segments.mutate { $0[record.id] = data }
             watch.apply(
                 .recordingFinished(
                     expectedSegmentCount: 2,
@@ -247,5 +253,384 @@ final class WatchTransferFlowTests: XCTestCase {
 
         XCTAssertEqual(rig.hub.latestPhoneContext?.type, .phoneAvailability)
         XCTAssertEqual(rig.availability.value.last, availability)
+    }
+
+    func testRecordingStopEnqueuesEachSegmentExactlyOnce() {
+        let rig = Rig()
+        rig.hub.isConnected = false
+
+        _ = rig.recordTwoSegmentQuickNote()
+
+        let fileTransfers = rig.hub.pendingWatchToPhone.filter { item in
+            if case .file = item { return true }
+            return false
+        }
+        let manifestEnvelopes = rig.hub.pendingWatchToPhone.filter { item in
+            if case .envelope(let env) = item, env.type == .manifest { return true }
+            return false
+        }
+        XCTAssertEqual(fileTransfers.count, 2, "must not double-send segments on stop")
+        XCTAssertEqual(manifestEnvelopes.count, 1)
+    }
+
+    func testLostReceiptAfterCompletionConvergesOnRelaunch() {
+        let rig = Rig()
+        rig.hub.isConnected = false
+        let record = rig.recordTwoSegmentQuickNote()
+
+        // Phone receives files + manifest, stages, transcribes, and completes —
+        // while every phone → watch message is dropped!
+        rig.hub.deliverPendingWatchToPhone()
+        rig.hub.dropPendingPhoneToWatch()
+        rig.phone.markTranscriptionQueued(captureID: record.id)
+        rig.phone.markTranscriptionStarted(captureID: record.id)
+        rig.phone.finishTranscription(TestFixtures.summary(captureID: record.id))
+        rig.hub.dropPendingPhoneToWatch()
+
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .completed)
+        XCTAssertEqual(rig.results.value.count, 1)
+        XCTAssertTrue(rig.deletedAudio.value.isEmpty)
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .queued)
+
+        // Watch relaunches and re-announces its final manifest.
+        rig.watch.reconcileAfterRelaunch()
+        rig.hub.isConnected = true
+        rig.hub.deliverPending()
+
+        // Watch deletes local audio once and converges to .completed; phone
+        // remains .completed and does not double-fire local onResult.
+        XCTAssertEqual(rig.deletedAudio.value, [record.id])
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .completed)
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.result?.transcriptPreview, "hello world")
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .completed)
+        XCTAssertEqual(rig.results.value.count, 1)
+    }
+
+    func testRetryFailedTranscriptionUpdatesWatchToCompleted() {
+        let rig = Rig()
+        let record = rig.recordTwoSegmentQuickNote()
+        rig.hub.deliverPending()
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .staged)
+
+        rig.phone.markTranscriptionQueued(captureID: record.id)
+        rig.phone.markTranscriptionStarted(captureID: record.id)
+        rig.phone.fail(captureID: record.id, reason: "modelUnavailable")
+        rig.hub.deliverPending()
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .failed)
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .failed)
+
+        // Retry on iPhone re-queues and finishes cleanly.
+        rig.phone.retryTranscription(captureID: record.id)
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .queued)
+        rig.phone.markTranscriptionStarted(captureID: record.id)
+        let summary = WatchResultSummary(
+            captureID: record.id,
+            kind: .quickDictation,
+            source: .watch,
+            terminalState: .completed,
+            resolvedTitle: "Quick Dictation",
+            durationSeconds: 61,
+            wordCount: 4,
+            transcriptPreview: "retry succeeded cleanly",
+            updatedAt: Date().addingTimeInterval(60)
+        )
+        rig.phone.finishTranscription(summary)
+        rig.hub.deliverPending()
+
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .completed)
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .completed)
+        XCTAssertEqual(
+            rig.watchRecords.value[record.id]?.result?.transcriptPreview,
+            "retry succeeded cleanly"
+        )
+    }
+
+    func testRelaunchWithInFlightTransferKeysAvoidsDuplicateEnqueue() {
+        let rig = Rig()
+        rig.hub.isConnected = false
+        let record = rig.recordTwoSegmentQuickNote()
+        rig.hub.dropPendingWatchToPhone()
+
+        // Segment 0 is already queued in WCSession.outstandingFileTransfers;
+        // only segment 1 (plus final manifest) should be re-enqueued.
+        rig.watch.reconcileAfterRelaunch(inFlightTransferKeys: [
+            WatchSegmentTransferKey(captureID: record.id, index: 0)
+        ])
+
+        let resentIndices = rig.hub.pendingWatchToPhone.compactMap { item -> Int? in
+            guard case .file(let routed) = item else { return nil }
+            return WatchSegmentTransferKey(envelope: routed.envelope)?.index
+        }
+        XCTAssertEqual(resentIndices, [1])
+    }
+
+    func testRemoteCaptureStartStopDedupeAndResultFlow() {
+        let handledCount = Box<Int>(0)
+        let rig = Rig(onRemoteCommand: { command in
+            handledCount.mutate { $0 += 1 }
+            switch command.action {
+            case .startRecording:
+                return WatchRemoteCommandAck(
+                    commandID: command.commandID,
+                    captureID: command.captureID,
+                    action: command.action,
+                    accepted: true,
+                    reason: .started,
+                    availability: WatchPhoneAvailability(
+                        isReachable: true,
+                        microphoneReadiness: .recorderBusy,
+                        activeCaptureID: command.captureID
+                    )
+                )
+            case .stopRecording:
+                return WatchRemoteCommandAck(
+                    commandID: command.commandID,
+                    captureID: command.captureID,
+                    action: command.action,
+                    accepted: true,
+                    reason: .stopped,
+                    availability: WatchPhoneAvailability(
+                        isReachable: true,
+                        microphoneReadiness: .ready,
+                        activeCaptureID: nil
+                    )
+                )
+            case .cancelRecording:
+                return WatchRemoteCommandAck(
+                    commandID: command.commandID,
+                    captureID: command.captureID,
+                    action: command.action,
+                    accepted: true,
+                    reason: .cancelled
+                )
+            }
+        })
+
+        let record = rig.watch.startRemoteCapture(kind: .quickDictation, title: "Phone Mic Note")
+        XCTAssertEqual(record.manifest.captureDevice, .pairedIPhoneMicrophone)
+        XCTAssertEqual(record.manifest.source, .watchRemoteIPhone)
+        XCTAssertEqual(record.state, .recording)
+        XCTAssertEqual(handledCount.value, 1)
+        XCTAssertEqual(rig.availability.value.last?.activeCaptureID, record.id)
+
+        // Duplicate delivery of the exact same commandID dedupes without re-running handler.
+        let duplicateCommand = WatchRemoteCommand(
+            commandID: rig.remoteAcks.value.first!.commandID,
+            captureID: record.id,
+            kind: .quickDictation,
+            action: .startRecording
+        )
+        let duplicateAck = rig.phone.handleRemoteCommand(duplicateCommand)
+        XCTAssertTrue(duplicateAck.accepted)
+        XCTAssertEqual(duplicateAck.reason, .duplicateAccepted)
+        XCTAssertEqual(handledCount.value, 1)
+
+        // Stop remote capture and receive terminal result.
+        _ = rig.watch.stopRemoteCapture(captureID: record.id)
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .imported)
+        XCTAssertEqual(handledCount.value, 2)
+        XCTAssertNil(rig.availability.value.last?.activeCaptureID)
+
+        let summary = WatchResultSummary(
+            captureID: record.id,
+            kind: .quickDictation,
+            source: .watchRemoteIPhone,
+            terminalState: .completed,
+            resolvedTitle: "Phone Mic Note",
+            durationSeconds: 14,
+            wordCount: 3,
+            transcriptPreview: "remote capture works"
+        )
+        rig.phone.publishHistorySync([summary])
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .completed)
+        XCTAssertEqual(
+            rig.watchRecords.value[record.id]?.result?.transcriptPreview,
+            "remote capture works"
+        )
+    }
+
+    func testRemoteCaptureAsyncHandlerDeduplicatesConcurrentDeliveries() async {
+        let handledCount = Box<Int>(0)
+        let rig = Rig(onRemoteCommandAsync: { command in
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            handledCount.mutate { $0 += 1 }
+            return WatchRemoteCommandAck(
+                commandID: command.commandID,
+                captureID: command.captureID,
+                action: command.action,
+                accepted: true,
+                reason: .started
+            )
+        })
+
+        let phone = rig.phone
+        let command = WatchRemoteCommand(
+            commandID: UUID(),
+            captureID: UUID(),
+            kind: .meeting,
+            action: .startRecording
+        )
+        async let first = phone.handleRemoteCommand(command)
+        async let second = phone.handleRemoteCommand(command)
+        let (ack1, ack2) = await (first, second)
+
+        XCTAssertEqual(handledCount.value, 1)
+        XCTAssertTrue(ack1.accepted)
+        XCTAssertTrue(ack2.accepted)
+        XCTAssertTrue(
+            [ack1.reason, ack2.reason].contains(.started)
+                && [ack1.reason, ack2.reason].contains(.duplicateAccepted)
+        )
+    }
+
+    func testRemoteCaptureUnreachableStartDoesNotQueueReliableCommand() {
+        let handledCount = Box<Int>(0)
+        let rig = Rig(onRemoteCommand: { command in
+            handledCount.mutate { $0 += 1 }
+            return WatchRemoteCommandAck(
+                commandID: command.commandID,
+                captureID: command.captureID,
+                action: command.action,
+                accepted: true,
+                reason: .started
+            )
+        })
+        rig.hub.isConnected = false
+
+        let record = rig.watch.startRemoteCapture(kind: .quickDictation)
+        XCTAssertEqual(record.state, .failed)
+        XCTAssertEqual(
+            record.failureReason,
+            WatchRemoteCommandAck.Reason.backgroundUnavailable.rawValue
+        )
+        XCTAssertTrue(
+            rig.hub.pendingWatchToPhone.isEmpty,
+            "startRecording must never queue reliably when unreachable"
+        )
+        XCTAssertEqual(rig.remoteAcks.value.last?.accepted, false)
+
+        // Reconnecting later must not spontaneously start recording on iPhone.
+        rig.hub.isConnected = true
+        rig.hub.deliverPending()
+        XCTAssertEqual(handledCount.value, 0)
+    }
+
+    func testRemoteCaptureUnreachableStopFallsBackToReliableAndConverges() {
+        let rig = Rig(onRemoteCommand: { command in
+            WatchRemoteCommandAck(
+                commandID: command.commandID,
+                captureID: command.captureID,
+                action: command.action,
+                accepted: true,
+                reason: command.action == .startRecording ? .started : .stopped
+            )
+        })
+        let record = rig.watch.startRemoteCapture(kind: .meeting)
+        XCTAssertEqual(record.state, .recording)
+
+        // Reachability drops before stop.
+        rig.hub.isConnected = false
+        _ = rig.watch.stopRemoteCapture(captureID: record.id)
+
+        // Stop fell back to reliable queue; watch stays .recording (not failed)
+        // while notifying ack handler of backgroundUnavailable so UI can warn.
+        XCTAssertEqual(rig.hub.pendingWatchToPhone.count, 1)
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .recording)
+        XCTAssertEqual(rig.remoteAcks.value.last?.accepted, false)
+        XCTAssertEqual(rig.remoteAcks.value.last?.reason, .backgroundUnavailable)
+
+        // When reachability returns, the reliable stop delivers and converges.
+        rig.hub.isConnected = true
+        rig.hub.deliverPending()
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .imported)
+        XCTAssertEqual(rig.remoteAcks.value.last?.accepted, true)
+        XCTAssertEqual(rig.remoteAcks.value.last?.reason, .stopped)
+    }
+
+    func testHistorySyncUpsertsUnknownSummariesAndCapsAtTwentyPreservingInFlight() {
+        let rig = Rig()
+        rig.hub.isConnected = false
+        let inFlight = rig.recordTwoSegmentQuickNote()
+        rig.hub.dropPendingWatchToPhone()
+        rig.hub.isConnected = true
+
+        // Push 20 remote/synced terminal summaries plus one extra individual summary.
+        let batch = (0..<20).map { idx in
+            WatchResultSummary(
+                captureID: UUID(),
+                kind: .quickDictation,
+                source: .watchRemoteIPhone,
+                terminalState: .completed,
+                resolvedTitle: "Synced \(idx)",
+                durationSeconds: 10,
+                wordCount: 2,
+                transcriptPreview: "note \(idx)",
+                updatedAt: Date(timeIntervalSince1970: Double(1_000 + idx))
+            )
+        }
+        rig.phone.publishHistorySync(batch)
+
+        let newer = WatchResultSummary(
+            captureID: UUID(),
+            kind: .meeting,
+            source: .watch,
+            terminalState: .completed,
+            resolvedTitle: "Newest Meeting",
+            durationSeconds: 120,
+            wordCount: 300,
+            updatedAt: Date(timeIntervalSince1970: 5_000)
+        )
+        let envelope = try! WatchTransportEnvelope.encode(newer, type: .resultSummary)
+        rig.watch.receive(envelope)
+
+        let records = rig.watch.snapshot
+        // In-flight local capture is NEVER pruned.
+        XCTAssertNotNil(records[inFlight.id])
+        XCTAssertEqual(records[inFlight.id]?.state, .queued)
+        // Terminal records are capped at 20, keeping the newest and evicting the oldest.
+        let terminalRecords = records.values.filter { $0.state == .completed || $0.state == .failed }
+        XCTAssertEqual(terminalRecords.count, WatchResultSummary.watchHistoryLimit)
+        XCTAssertNotNil(records[newer.captureID])
+        XCTAssertNil(records[batch[0].captureID])
+    }
+
+    func testDirectReplyHandlerDeliversRemoteCommandAck() throws {
+        final class DirectReplySink: WatchTransportSink, @unchecked Sendable {
+            func enqueueReliable(_ envelope: WatchTransportEnvelope) {}
+            func enqueueFile(_ file: WatchFilePayload, envelope: WatchTransportEnvelope) {}
+            func publishContext(_ envelope: WatchTransportEnvelope) {}
+            func sendImmediate(_ envelope: WatchTransportEnvelope) {}
+            func sendImmediate(
+                _ envelope: WatchTransportEnvelope,
+                fallbackToReliable: Bool,
+                replyHandler: (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+            ) {
+                guard let command = try? envelope.decode(WatchRemoteCommand.self) else { return }
+                let ack = WatchRemoteCommandAck(
+                    commandID: command.commandID,
+                    captureID: command.captureID,
+                    action: command.action,
+                    accepted: true,
+                    reason: .started
+                )
+                if let reply = try? WatchTransportEnvelope.encode(ack, type: .remoteCommandAck) {
+                    replyHandler?(.success(reply))
+                }
+            }
+        }
+
+        let acks = Box<[WatchRemoteCommandAck]>([])
+        let watch = WatchTransferSession(
+            sink: DirectReplySink(),
+            segmentDataProvider: { _, _ in nil },
+            persist: { _ in },
+            audioDeletion: { _ in },
+            remoteCommandAck: { ack in acks.mutate { $0.append(ack) } }
+        )
+
+        let record = watch.startRemoteCapture(kind: .quickDictation)
+        XCTAssertEqual(record.state, .recording)
+        XCTAssertEqual(acks.value.count, 1)
+        XCTAssertEqual(acks.value.first?.reason, .started)
     }
 }

@@ -32,6 +32,8 @@ final class WatchTransportEnvelopeTests: XCTestCase {
     }
 
     func testEveryPayloadTypeSurvivesTheDictionaryBridge() {
+        XCTAssertTrue(WatchPayloadType.allCases.contains(.remoteCommandAck))
+        XCTAssertTrue(WatchPayloadType.allCases.contains(.historySync))
         for type in WatchPayloadType.allCases {
             let envelope = WatchTransportEnvelope(type: type, body: Data([0x01]))
             XCTAssertEqual(
@@ -40,5 +42,25 @@ final class WatchTransportEnvelopeTests: XCTestCase {
                 "payload type \(type) must round-trip"
             )
         }
+    }
+
+    func testRemoteCommandAckSurvivesDictionaryBridge() throws {
+        let ack = WatchRemoteCommandAck(
+            commandID: UUID(),
+            captureID: UUID(),
+            action: .startRecording,
+            accepted: true,
+            reason: .started,
+            availability: WatchPhoneAvailability(
+                isReachable: true,
+                microphoneReadiness: .recorderBusy,
+                activeCaptureID: UUID()
+            )
+        )
+        let envelope = try WatchTransportEnvelope.encode(ack, type: .remoteCommandAck)
+        let restored = WatchTransportEnvelope(dictionary: envelope.asDictionary())
+
+        XCTAssertEqual(restored, envelope)
+        XCTAssertEqual(try restored?.decode(WatchRemoteCommandAck.self), ack)
     }
 }

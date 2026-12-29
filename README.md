@@ -1,59 +1,88 @@
-# Muesli for Apple Watch (muesli-watch)
+# Muesli for Apple Watch (`muesli-watchos`)
 
-First-draft Apple Watch capture app for Muesli. The Watch is a trusted,
-offline-capable capture edge; the paired iPhone remains the local-inference
-host. All audio and transcripts stay within the user's Apple devices —
-there is no server fallback.
+Apple Watch capture companion and shared protocol package for Muesli. The
+Watch is a trusted, offline-capable capture edge; the paired iPhone remains
+the sole local-inference host. All audio and transcripts stay on the user's
+Apple devices — there is no server fallback.
 
-The authoritative plan is
-[`Context/handoff-2026-07-29-muesli-watch-local-inference.md`](Context/handoff-2026-07-29-muesli-watch-local-inference.md);
-its "Key Decisions" are locked.
+See [`docs/architecture-2026-12.md`](docs/architecture-2026-12.md) for the
+full protocol architecture, platform invariants, and December 2026 watchOS /
+iOS SDK validation notes.
 
 ## Repository layout
 
 | Path | What it is |
 | --- | --- |
-| `Packages/WatchShared` | Platform-neutral Swift package: versioned wire contracts (`WatchCaptureManifest`, `WatchAudioSegmentDescriptor`, `WatchTransferReceipt`, `WatchRemoteCommand`, `WatchPhoneAvailability`, `WatchResultSummary`), transport envelope/codec, capture + import reducers, orchestration sessions, SHA-256 integrity, and an in-memory mock transport hub. No UIKit/FluidAudio/WhisperKit/CloudKit/TelemetryDeck/App-Group dependencies. |
-| `MuesliWatch` | watchOS 10 SwiftUI app: MuesliTheme port, durable segmented AAC capture, Watch Connectivity bridge, record/history UI, official Muesli assets. |
-| `MuesliWatchHarness` | Minimal iOS companion app (this repo only): durable staging, integrity receipts, dedupe, missing-segment repair, serialized **fake** transcription, availability context. Lets the full loop run end to end without modifying `muesli-ios`. |
-| `Tests/MuesliWatchTests` | watchOS unit tests (store durability, atomicity, pruning, protection class). |
+| `Package.swift` | Root SwiftPM manifest exporting the `WatchShared` library so companion repos (including `muesli-ios`) can depend directly on `https://github.com/Muesli-HQ/muesli-watchos.git`. |
+| `Packages/WatchShared` | Platform-neutral Swift 6 package: versioned wire contracts (`WatchCaptureManifest`, `WatchAudioSegmentDescriptor`, `WatchTransferReceipt`, `WatchRemoteCommand`, `WatchRemoteCommandAck`, `WatchPhoneAvailability`, `WatchCaptureStatusUpdate`, `WatchSegmentReRequest`, `WatchResultSummary`, `WatchHistorySync`, `WatchSegmentTransferKey`), transport envelope/codec, capture + import reducers, orchestration sessions, SHA-256 integrity verification, and an in-memory mock transport hub. Zero UIKit/ASR/CloudKit/App-Group dependencies. |
+| `MuesliWatch` | Single-target watchOS 10+ SwiftUI app: `MuesliWatchTheme`, continuous segmented AAC capture, Watch Connectivity bridge + background task handling, remote iPhone Mic control, record/history UI, and official Muesli assets. |
+| `MuesliWatchHarness` | Minimal standalone iOS companion harness (this repo only): embeds `MuesliWatch` for isolated WatchConnectivity testing with durable staging, integrity receipts, dedupe, missing-segment repair, simulated remote-mic states, and serialized fake transcription. |
+| `Tests/MuesliWatchTests` | watchOS unit tests (store durability, atomicity, pruning, protection class, recorder invariants). |
+| `docs/architecture-2026-12.md` | Public architecture reference and December 2026 platform validation report. |
 | `project.yml` | XcodeGen source of truth for `MuesliWatch.xcodeproj`. |
 
-## Capture model
+## Using `WatchShared` via Swift Package Manager
 
-- Mono AAC-LC `.m4a`, requested 16 kHz / 32 kbps; the negotiated format is
-  persisted per segment. Segments rotate every 5 minutes and are written
-  straight into a durable per-capture store.
-- Files live under Application Support with
-  `completeUntilFirstUserAuthentication` protection. Record writes are
-  atomic (write-then-rename).
-- Watch capture state machine:
+Add this repository as a SwiftPM package dependency and link the `WatchShared`
+library product (Swift 6.0, `.watchOS(.v10)`, `.iOS(.v17)`, `.macOS(.v14)`):
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/Muesli-HQ/muesli-watchos.git", branch: "main")
+],
+targets: [
+    .target(
+        name: "YourTarget",
+        dependencies: [
+            .product(name: "WatchShared", package: "muesli-watchos")
+        ]
+    )
+]
+```
+
+## Capture & protocol model
+
+- **Audio format:** Mono AAC-LC `.m4a` (requested 16 kHz / 32 kbps; negotiated
+  format persisted per segment), rotating every 5 minutes into a durable
+  per-capture store under Application Support with
+  `completeUntilFirstUserAuthentication` protection and atomic record writes.
+- **Watch state machine:**
   `recording → queued → transferring → imported → transcribing → completed/failed`,
-  idempotent under duplicate callbacks and relaunches. A relaunch with a
-  half-finished recording finalizes to the durable segments and queues them.
-- Watch Connectivity channels: `transferFile` for audio, `transferUserInfo`
-  for manifests/receipts/results/re-requests/fallback commands,
-  `updateApplicationContext` for replaceable phone availability,
-  `sendMessage` only for reachable-time acknowledgements.
-- The iPhone stages incoming temporary files durably **before** returning
-  from the delegate, verifies byte count + SHA-256 before acknowledging,
-  and never transcribes before all expected segments are present.
-- Watch audio is deleted **only** after the iPhone's durable import
-  receipt; duplicate retransfers dedupe on the iPhone.
-- Watch history: 20 most recent Watch-originated captures; ≤600 transcript
-  characters for quick notes; title/duration/word count/status for meetings.
-- Low storage/battery produces warnings only — recording never stops
-  silently (2-hour meetings are the qualification envelope; beyond that is
-  best effort).
+  idempotent under duplicate callbacks and process relaunches. Each finalized
+  segment is dispatched once (tracked via `dispatchedSegmentIndices`) and
+  relaunch reconciliation skips segments already in `WCSession.outstandingFileTransfers`.
+- **iPhone import state machine:**
+  `receiving → staged → queued → transcribing → completed/failed`, with
+  `retryTranscription` to re-queue failed jobs whose segments remain staged.
+  Staging requires `expectedSegmentCount > 0` with zero missing indices,
+  byte-count + SHA-256 verification before acknowledgement, and durable audio
+  deletion only after the Watch receives the `importComplete` receipt.
+  Duplicate final manifests on already-staged or terminal jobs re-emit
+  `importComplete` (plus cached terminal summary) so lost receipts converge
+  without looping.
+- **Remote iPhone Mic control:** Offered only when the iPhone publishes
+  `WatchPhoneAvailability.canOfferRemoteMicrophone == true`. Start commands
+  use reachable `sendMessage` with an explicit `WatchRemoteCommandAck` reply
+  (never queued reliably offline) and `commandID` idempotency deduplication;
+  stop/cancel commands fall back to `transferUserInfo` if reachability drops.
+- **Watch Connectivity channels:** `transferFile` for audio segments,
+  `transferUserInfo` for manifests/receipts/results/history-sync/re-requests/fallback
+  commands, `updateApplicationContext` for replaceable phone availability, and
+  `sendMessage` (+ reply handler) for reachable remote commands.
+- **Watch history:** Up to 20 most recent Watch-originated captures (including
+  remote iPhone captures via `WatchHistorySync` or individual `WatchResultSummary`
+  upserts); `<= 600` transcript characters for quick notes; title, duration,
+  word count, and status only for meetings.
 
 ## Build & test
 
-Requirements: Xcode 26+, XcodeGen (`brew install xcodegen`), a watchOS
+Requirements: Xcode 26+, XcodeGen (`brew install xcodegen`), and a watchOS
 simulator runtime (`xcodebuild -downloadPlatform watchOS`).
 
 ```sh
 # 1. Protocol contracts, reducers, and end-to-end mock-transport flows
-#    (runs on macOS, no simulator needed)
+#    (runs on macOS, no simulator needed — root manifest and nested package)
+swift test
 swift test --package-path Packages/WatchShared
 
 # 2. Generate the Xcode project (after any project.yml change)
@@ -63,41 +92,36 @@ xcodegen generate
 xcodebuild -project MuesliWatch.xcodeproj -scheme MuesliWatch \
   -destination 'generic/platform=watchOS Simulator' build
 
-# 4. Build the iOS companion harness
+# 4. Build the iOS companion harness (embeds MuesliWatch)
 xcodebuild -project MuesliWatch.xcodeproj -scheme MuesliWatchHarness \
-  -destination 'generic/platform=iOS Simulator' build
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 
-# 5. Run the Watch unit tests on a watchOS simulator
+# 5. Run the Watch unit tests on a paired watchOS simulator
 xcodebuild -project MuesliWatch.xcodeproj -scheme MuesliWatch \
-  -destination 'platform=watchOS Simulator,name=Apple Watch Series 11 (42mm)' test
+  -destination 'platform=watchOS Simulator,name=Apple Watch Series 11 (46mm)' test
 ```
 
-To see the full loop: run `MuesliWatchHarness` on an iPhone simulator and
-`Muesli` on a paired Watch simulator, record on the Watch, and watch the
-capture stage, verify, and transcribe (fake) on the phone.
+To exercise the standalone loop in simulators, launch `MuesliWatchHarness` on
+an `iPhone 17 Pro` simulator paired with `Apple Watch Series 11 (46mm)` running
+`Muesli`. Note that `WCSession.transferFile` reliability and data-protection
+classes require paired **physical** hardware for final qualification.
 
 ## Design language & assets
 
-The Watch UI ports `Shared/MuesliTheme.swift` from `muesli-ios` (dark
-values, identical hex/spacing/corner tokens) as
-`MuesliWatch/Theme/MuesliWatchTheme.swift`. The app icon and
-`MuesliAppIcon` image are byte-identical copies of the official assets in
-`muesli-ios`. **Do not** add generated, stock, or redrawn Muesli brand
-assets; copy from `muesli-ios` or flag the gap.
+`MuesliWatch/Theme/MuesliWatchTheme.swift` ports the dark palette, spacing,
+and corner tokens from `muesli-ios`, and the Watch app icon and mark are
+byte-identical copies of the official Muesli assets. Do not substitute
+stock or redrawn brand assets.
 
-## Status and next steps
+## Status & release gate
 
-This is the first draft: `muesli-ios` is untouched and consumed only as a
-read-only reference. Later phases (per the handoff):
-
-1. Integrate the real iPhone receiver into `muesli-ios` (shared package or
-   coordinated PR) — the harness then goes away.
-2. Replace `FakeTranscriptionService` with the real FluidAudio pipeline,
-   serialized behind the iPhone's recorder/transcriber/model arbitration.
-3. Implement iPhone Mic remote control (contracts are already in
-   `WatchShared`).
-4. Release gate: paired **physical** devices — 5-minute and 2-hour
-   recordings, wrist lowered, phone absent/reconnected, process restarts,
-   duplicate/reordered delivery, low storage, interruptions, phone busy,
-   model failure. Data-protection classes are not emulated by the watchOS
-   simulator and must be verified on hardware.
+- `WatchShared` is exported directly from the root `Package.swift` for
+  consumption by `muesli-ios` alongside the embedded `MuesliWatch` target.
+- `MuesliWatchHarness` remains available in this repository for isolated
+  protocol and UI development without touching `muesli-ios`.
+- **Hardware release gate (paired physical iPhone + Apple Watch):** 5-minute
+  and 2-hour recordings with wrist lowered, phone absent/reconnected, process
+  restarts, duplicate/reordered delivery, low storage, audio interruptions
+  (calls/Siri), phone busy/unavailable, iOS transcription retry, remote iPhone
+  Mic start/stop/cancel, and `completeUntilFirstUserAuthentication` file
+  protection verification.

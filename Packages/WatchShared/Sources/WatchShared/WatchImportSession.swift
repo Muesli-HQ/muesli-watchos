@@ -7,8 +7,15 @@ import Foundation
 /// Storage and transcription scheduling live in the app target behind the
 /// injected handlers; this type performs no file I/O itself.
 public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendable {
+    private static let handledCommandCacheLimit = 128
+
     private let lock = NSLock()
     private var jobs: [UUID: WatchImportJob]
+    private var _remoteCommandHandler: (@Sendable (_ command: WatchRemoteCommand) -> WatchRemoteCommandAck)?
+    private var _asyncRemoteCommandHandler: (@Sendable (_ command: WatchRemoteCommand) async -> WatchRemoteCommandAck)?
+    private var handledRemoteCommands: [UUID: WatchRemoteCommandAck] = [:]
+    private var handledRemoteCommandOrder: [UUID] = []
+    private var inFlightRemoteCommandTasks: [UUID: Task<WatchRemoteCommandAck, Never>] = [:]
 
     private let sink: WatchTransportSink
     /// Must copy the bytes into durable staging before returning. Return
@@ -28,9 +35,13 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         persist: @escaping @Sendable ([UUID: WatchImportJob]) -> Void,
         onResult: @escaping @Sendable (WatchResultSummary) -> Void,
         onStaged: @escaping @Sendable (UUID) -> Void,
+        onRemoteCommand: (@Sendable (WatchRemoteCommand) -> WatchRemoteCommandAck)? = nil,
+        onRemoteCommandAsync: (@Sendable (WatchRemoteCommand) async -> WatchRemoteCommandAck)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.jobs = jobs
+        self._remoteCommandHandler = onRemoteCommand
+        self._asyncRemoteCommandHandler = onRemoteCommandAsync
         self.sink = sink
         self.stageFileHandler = stageFile
         self.persistHandler = persist
@@ -40,9 +51,21 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
     }
 
     public var snapshot: [UUID: WatchImportJob] {
-        lock.lock()
-        defer { lock.unlock() }
-        return jobs
+        withLock { jobs }
+    }
+
+    /// Synchronous handler for `WatchRemoteCommand` payloads. Useful for
+    /// tests and harness implementations.
+    public var remoteCommandHandler: (@Sendable (WatchRemoteCommand) -> WatchRemoteCommandAck)? {
+        get { withLock { _remoteCommandHandler } }
+        set { withLock { _remoteCommandHandler = newValue } }
+    }
+
+    /// Asynchronous handler for `WatchRemoteCommand` payloads (for example
+    /// awaiting `@MainActor` recorder startup in the iOS app).
+    public var asyncRemoteCommandHandler: (@Sendable (WatchRemoteCommand) async -> WatchRemoteCommandAck)? {
+        get { withLock { _asyncRemoteCommandHandler } }
+        set { withLock { _asyncRemoteCommandHandler = newValue } }
     }
 
     // MARK: - WatchTransportReceiver
@@ -54,12 +77,22 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
             apply(.manifestReceived(manifest), captureID: manifest.captureID)
 
         case .remoteCommand:
-            // Contracts-only in this draft: iPhone Mic control arrives in a
-            // later phase. Unknown commands are deliberately not started.
-            break
+            guard let command = try? envelope.decode(WatchRemoteCommand.self) else { return }
+            let hasSync = withLock { _remoteCommandHandler != nil }
+            let hasAsync = withLock { _asyncRemoteCommandHandler != nil }
+            if !hasSync, hasAsync {
+                Task { [weak self] in
+                    guard let self else { return }
+                    let ack = await self.handleRemoteCommand(command)
+                    self.sendRemoteCommandAck(ack)
+                }
+            } else {
+                let ack = handleRemoteCommand(command)
+                sendRemoteCommandAck(ack)
+            }
 
-        case .segmentDescriptor, .receipt, .phoneAvailability, .statusUpdate,
-             .segmentReRequest, .resultSummary:
+        case .segmentDescriptor, .receipt, .remoteCommandAck, .phoneAvailability,
+             .statusUpdate, .segmentReRequest, .resultSummary, .historySync:
             // Files arrive via receiveFile; the rest are Watch-owned.
             break
         }
@@ -91,6 +124,122 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         )
     }
 
+    // MARK: - Remote iPhone Mic commands
+
+    /// Processes a remote command synchronously with schema validation and
+    /// `commandID` idempotency deduplication. Suitable for synchronous
+    /// handlers and `WCSessionDelegate.session(_:didReceiveMessage:replyHandler:)`.
+    public func handleRemoteCommand(_ command: WatchRemoteCommand) -> WatchRemoteCommandAck {
+        let timestamp = now()
+        guard command.schemaVersion <= WatchSchema.current else {
+            return WatchRemoteCommandAck(
+                commandID: command.commandID,
+                captureID: command.captureID,
+                action: command.action,
+                accepted: false,
+                reason: .unsupportedSchema,
+                issuedAt: timestamp
+            )
+        }
+        if let cached = lookupCachedRemoteCommandAck(for: command, now: timestamp) {
+            return cached
+        }
+        let handler = withLock { _remoteCommandHandler }
+        let ack: WatchRemoteCommandAck
+        if let handler {
+            ack = handler(command)
+        } else {
+            ack = WatchRemoteCommandAck(
+                commandID: command.commandID,
+                captureID: command.captureID,
+                action: command.action,
+                accepted: false,
+                reason: .engineUnavailable,
+                issuedAt: timestamp
+            )
+        }
+        recordHandledRemoteCommand(ack)
+        return ack
+    }
+
+    /// Processes a remote command asynchronously with schema validation and
+    /// `commandID` idempotency deduplication (including concurrent in-flight
+    /// redeliveries of the same `commandID`).
+    public func handleRemoteCommand(_ command: WatchRemoteCommand) async -> WatchRemoteCommandAck {
+        let timestamp = now()
+        guard command.schemaVersion <= WatchSchema.current else {
+            return WatchRemoteCommandAck(
+                commandID: command.commandID,
+                captureID: command.captureID,
+                action: command.action,
+                accepted: false,
+                reason: .unsupportedSchema,
+                issuedAt: timestamp
+            )
+        }
+
+        enum LookupOutcome {
+            case cached(WatchRemoteCommandAck)
+            case inFlight(Task<WatchRemoteCommandAck, Never>)
+            case startNew(Task<WatchRemoteCommandAck, Never>)
+        }
+
+        let outcome: LookupOutcome = withLock {
+            if let cached = handledRemoteCommands[command.commandID] {
+                return .cached(Self.dedupedAck(from: cached, command: command, now: timestamp))
+            }
+            if let existingTask = inFlightRemoteCommandTasks[command.commandID] {
+                return .inFlight(existingTask)
+            }
+            let asyncHandler = _asyncRemoteCommandHandler
+            let syncHandler = _remoteCommandHandler
+            let clock = now
+            let task = Task<WatchRemoteCommandAck, Never> {
+                if let asyncHandler {
+                    return await asyncHandler(command)
+                }
+                if let syncHandler {
+                    return syncHandler(command)
+                }
+                return WatchRemoteCommandAck(
+                    commandID: command.commandID,
+                    captureID: command.captureID,
+                    action: command.action,
+                    accepted: false,
+                    reason: .engineUnavailable,
+                    issuedAt: clock()
+                )
+            }
+            inFlightRemoteCommandTasks[command.commandID] = task
+            return .startNew(task)
+        }
+
+        switch outcome {
+        case .cached(let ack):
+            return ack
+
+        case .inFlight(let task):
+            let primaryAck = await task.value
+            return Self.dedupedAck(from: primaryAck, command: command, now: now())
+
+        case .startNew(let task):
+            let ack = await task.value
+            withLock {
+                inFlightRemoteCommandTasks.removeValue(forKey: command.commandID)
+                recordHandledRemoteCommandLocked(ack)
+            }
+            return ack
+        }
+    }
+
+    /// Sends a `WatchRemoteCommandAck` to the Watch over the reliable channel.
+    public func sendRemoteCommandAck(_ ack: WatchRemoteCommandAck) {
+        guard let envelope = try? WatchTransportEnvelope.encode(ack, type: .remoteCommandAck) else {
+            return
+        }
+        sink.enqueueReliable(envelope)
+    }
+
     // MARK: - Transcription lifecycle (driven by the app's scheduler)
 
     public func markTranscriptionQueued(captureID: UUID) {
@@ -103,6 +252,10 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
 
     public func finishTranscription(_ summary: WatchResultSummary) {
         apply(.transcriptionFinished(summary), captureID: summary.captureID)
+    }
+
+    public func retryTranscription(captureID: UUID) {
+        apply(.retryTranscription, captureID: captureID)
     }
 
     public func fail(captureID: UUID, reason: String) {
@@ -118,24 +271,89 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         sink.publishContext(envelope)
     }
 
+    /// Pushes up to 20 most recent Watch-originated summaries to the Watch
+    /// over the reliable channel so Watch history converges after reinstalls,
+    /// remote iPhone captures, or iPhone-side retries.
+    public func publishHistorySync(_ summaries: [WatchResultSummary]) {
+        let sync = WatchHistorySync(summaries: summaries, updatedAt: now())
+        guard let envelope = try? WatchTransportEnvelope.encode(
+            sync,
+            type: .historySync
+        ) else { return }
+        sink.enqueueReliable(envelope)
+    }
+
     // MARK: - Internals
 
-    private func apply(_ event: WatchImportEvent, captureID: UUID) {
+    private func withLock<T>(_ body: () -> T) -> T {
         lock.lock()
-        var job = jobs[captureID] ?? WatchImportJob(captureID: captureID, now: now())
-        let wasStaged = job.state == .staged
-        let effects = WatchImportReducer.reduce(&job, event, now: now())
-        let isStaged = job.state == .staged
-        jobs[captureID] = job
-        lock.unlock()
+        defer { lock.unlock() }
+        return body()
+    }
 
-        perform(effects)
+    private func lookupCachedRemoteCommandAck(
+        for command: WatchRemoteCommand,
+        now: Date
+    ) -> WatchRemoteCommandAck? {
+        withLock {
+            guard let cached = handledRemoteCommands[command.commandID] else { return nil }
+            return Self.dedupedAck(from: cached, command: command, now: now)
+        }
+    }
+
+    private static func dedupedAck(
+        from cached: WatchRemoteCommandAck,
+        command: WatchRemoteCommand,
+        now: Date
+    ) -> WatchRemoteCommandAck {
+        guard cached.accepted else { return cached }
+        return WatchRemoteCommandAck(
+            schemaVersion: cached.schemaVersion,
+            commandID: command.commandID,
+            captureID: command.captureID,
+            action: command.action,
+            accepted: true,
+            reason: .duplicateAccepted,
+            availability: cached.availability,
+            issuedAt: now
+        )
+    }
+
+    private func recordHandledRemoteCommand(_ ack: WatchRemoteCommandAck) {
+        withLock {
+            recordHandledRemoteCommandLocked(ack)
+        }
+    }
+
+    private func recordHandledRemoteCommandLocked(_ ack: WatchRemoteCommandAck) {
+        if handledRemoteCommands[ack.commandID] == nil {
+            handledRemoteCommandOrder.append(ack.commandID)
+        }
+        handledRemoteCommands[ack.commandID] = ack
+        while handledRemoteCommandOrder.count > Self.handledCommandCacheLimit {
+            let evicted = handledRemoteCommandOrder.removeFirst()
+            handledRemoteCommands.removeValue(forKey: evicted)
+        }
+    }
+
+    private func apply(_ event: WatchImportEvent, captureID: UUID) {
+        let (wasStaged, isStaged, wasTerminal, effects): (Bool, Bool, Bool, [WatchImportEffect]) = withLock {
+            var job = jobs[captureID] ?? WatchImportJob(captureID: captureID, now: now())
+            let wasStaged = job.state == .staged
+            let wasTerminal = job.state.isTerminal
+            let effects = WatchImportReducer.reduce(&job, event, now: now())
+            let isStaged = job.state == .staged
+            jobs[captureID] = job
+            return (wasStaged, isStaged, wasTerminal, effects)
+        }
+
+        perform(effects, notifyLocalResult: !wasTerminal)
         if !wasStaged, isStaged {
             stagedHandler(captureID)
         }
     }
 
-    private func perform(_ effects: [WatchImportEffect]) {
+    private func perform(_ effects: [WatchImportEffect], notifyLocalResult: Bool) {
         var didPersist = false
         for effect in effects {
             switch effect {
@@ -167,7 +385,9 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
                     type: .resultSummary
                 ) else { continue }
                 sink.enqueueReliable(envelope)
-                resultHandler(summary)
+                if notifyLocalResult {
+                    resultHandler(summary)
+                }
             }
         }
     }

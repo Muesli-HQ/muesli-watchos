@@ -77,6 +77,15 @@ final class WatchImportStore: @unchecked Sendable {
         }
     }
 
+    /// Deletes staged segment files once transcription completes cleanly.
+    /// Failed jobs keep their staged segments on disk so they can be inspected
+    /// or retried without data loss.
+    func deleteStagedSegments(_ captureID: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        try? fileManager.removeItem(at: segmentsDirectory(captureID))
+    }
+
     // MARK: - Jobs
 
     func save(jobs: [UUID: WatchImportJob]) {
@@ -95,7 +104,12 @@ final class WatchImportStore: @unchecked Sendable {
                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
             )
             let data = try WatchCoders.encoder.encode(job)
-            try data.write(to: jobURL(job.captureID), options: .atomic)
+            let url = jobURL(job.captureID)
+            try data.write(to: url, options: .atomic)
+            try fileManager.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: url.path
+            )
         } catch {
             NSLog("[WatchImportStore] failed to save job \(job.captureID): \(error)")
         }

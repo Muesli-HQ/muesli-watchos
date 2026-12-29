@@ -14,11 +14,13 @@ public enum WatchPayloadType: String, Codable, Sendable, Equatable, CaseIterable
     case segmentDescriptor
     case receipt
     case remoteCommand
+    case remoteCommandAck
     /// Replaceable readiness state (application context only).
     case phoneAvailability
     case statusUpdate
     case segmentReRequest
     case resultSummary
+    case historySync
 }
 
 /// The wire envelope. `body` is the JSON encoding of the typed payload.

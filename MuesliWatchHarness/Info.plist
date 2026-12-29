@@ -22,8 +22,6 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>UILaunchScreen_Generation</key>
 	<true/>
-	<key>WKCompanionAppBundleIdentifier</key>
-	<string>com.phequals7.muesli.watch</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

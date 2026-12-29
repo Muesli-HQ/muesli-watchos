@@ -31,6 +31,7 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
     public var segments: [WatchAudioSegmentDescriptor]
     public var acceptedSegmentIndices: Set<Int>
     public var rejectedSegmentIndices: Set<Int>
+    public var dispatchedSegmentIndices: Set<Int>
     public var importReceiptReceived: Bool
     public var result: WatchResultSummary?
     public var failureReason: String?
@@ -38,24 +39,93 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
 
     public var id: UUID { manifest.captureID }
 
+    /// Whether this capture is recorded on the paired iPhone microphone
+    /// rather than the Watch microphone.
+    public var isRemoteIPhoneCapture: Bool {
+        manifest.captureDevice == .pairedIPhoneMicrophone
+    }
+
+    /// Whether this capture currently retains local audio files on the Watch.
+    /// Remote iPhone captures never record local audio on the Watch.
+    public var retainsLocalAudio: Bool {
+        !isRemoteIPhoneCapture && state.retainsLocalAudio
+    }
+
     public init(manifest: WatchCaptureManifest, now: Date = Date()) {
         self.manifest = manifest
         self.state = .recording
         self.segments = []
         self.acceptedSegmentIndices = []
         self.rejectedSegmentIndices = []
+        self.dispatchedSegmentIndices = []
         self.importReceiptReceived = false
         self.result = nil
         self.failureReason = nil
         self.updatedAt = now
     }
 
-    /// Indices whose files should be (re)sent to the phone: everything
-    /// finalized that has no accepted receipt yet.
+    /// Synthesizes a terminal Watch record from a remote-originated or
+    /// history-synced `WatchResultSummary`.
+    public init(summary: WatchResultSummary) {
+        let captureDevice: WatchCaptureDevice =
+            summary.source == .watchRemoteIPhone ? .pairedIPhoneMicrophone : .watchMicrophone
+        let endedAt = summary.updatedAt
+        let startedAt = endedAt.addingTimeInterval(-max(0, summary.durationSeconds))
+        self.manifest = WatchCaptureManifest(
+            schemaVersion: summary.schemaVersion,
+            captureID: summary.captureID,
+            kind: summary.kind,
+            captureDevice: captureDevice,
+            title: summary.resolvedTitle,
+            startedAt: startedAt,
+            endedAt: endedAt,
+            durationSeconds: summary.durationSeconds,
+            source: summary.source,
+            expectedFinalSegmentCount: nil,
+            isFinal: true
+        )
+        self.state = summary.terminalState == .completed ? .completed : .failed
+        self.segments = []
+        self.acceptedSegmentIndices = []
+        self.rejectedSegmentIndices = []
+        self.dispatchedSegmentIndices = []
+        self.importReceiptReceived = true
+        self.result = summary
+        self.failureReason = summary.failureReason
+        self.updatedAt = summary.updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        manifest = try container.decode(WatchCaptureManifest.self, forKey: .manifest)
+        state = try container.decode(WatchCaptureState.self, forKey: .state)
+        segments = try container.decode([WatchAudioSegmentDescriptor].self, forKey: .segments)
+        acceptedSegmentIndices = try container.decode(Set<Int>.self, forKey: .acceptedSegmentIndices)
+        rejectedSegmentIndices = try container.decode(Set<Int>.self, forKey: .rejectedSegmentIndices)
+        dispatchedSegmentIndices =
+            try container.decodeIfPresent(Set<Int>.self, forKey: .dispatchedSegmentIndices) ?? []
+        importReceiptReceived = try container.decode(Bool.self, forKey: .importReceiptReceived)
+        result = try container.decodeIfPresent(WatchResultSummary.self, forKey: .result)
+        failureReason = try container.decodeIfPresent(String.self, forKey: .failureReason)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+    }
+
+    /// Indices whose files still lack an accepted receipt from the phone.
     public var pendingTransferIndices: [Int] {
         segments
             .map(\.index)
             .filter { !acceptedSegmentIndices.contains($0) }
+            .sorted()
+    }
+
+    /// Finalized indices that have neither been accepted nor dispatched for
+    /// transfer yet.
+    public var undispatchedTransferIndices: [Int] {
+        segments
+            .map(\.index)
+            .filter {
+                !acceptedSegmentIndices.contains($0) && !dispatchedSegmentIndices.contains($0)
+            }
             .sorted()
     }
 
@@ -64,9 +134,10 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
     public var allSegmentsAccepted: Bool {
         guard
             manifest.isFinal,
-            let expected = manifest.expectedFinalSegmentCount
+            let expected = manifest.expectedFinalSegmentCount,
+            expected > 0
         else { return false }
-        return acceptedSegmentIndices.count >= expected
+        return (0..<expected).allSatisfy { acceptedSegmentIndices.contains($0) }
     }
 }
 
@@ -77,8 +148,10 @@ public enum WatchCaptureEvent: Sendable, Equatable {
     case recordingFinished(expectedSegmentCount: Int, endedAt: Date, durationSeconds: Double)
     /// A transfer attempt left the Watch (progress signal only).
     case segmentTransferScheduled(index: Int)
-    /// The iPhone answered.
+    /// The iPhone answered a transfer or import step.
     case receipt(WatchTransferReceipt)
+    /// The iPhone answered a remote iPhone-microphone control command.
+    case remoteCommandAck(WatchRemoteCommandAck)
     /// The iPhone reports downstream progress (imported/transcribing).
     case statusUpdate(WatchCaptureStatusUpdate)
     /// Terminal result from the iPhone.
@@ -87,8 +160,10 @@ public enum WatchCaptureEvent: Sendable, Equatable {
     case segmentReRequest(WatchSegmentReRequest)
     /// Recording-level failure (interrupted, storage, session error).
     case failed(reason: String)
-    /// Process relaunch reconciliation.
-    case relaunch(now: Date)
+    /// Process relaunch reconciliation. `activeTransferIndices` lists
+    /// segment indices already in flight with Watch Connectivity so they
+    /// are not re-enqueued.
+    case relaunch(now: Date, activeTransferIndices: Set<Int> = [])
 }
 
 /// Side effects the caller must perform. Reducers never touch I/O.
@@ -110,6 +185,7 @@ public enum WatchCaptureReducer {
     ) -> [WatchCaptureEffect] {
         switch event {
         case .segmentFinalized(let descriptor):
+            guard !record.isRemoteIPhoneCapture else { return [] }
             guard record.state == .recording else { return [] }
             guard descriptor.captureID == record.id else { return [] }
             // Idempotent: a duplicate finalize callback for the same index
@@ -119,10 +195,12 @@ public enum WatchCaptureReducer {
             }
             record.segments.append(descriptor)
             record.segments.sort { $0.index < $1.index }
+            record.dispatchedSegmentIndices.insert(descriptor.index)
             record.updatedAt = now
             return [.persist, .sendSegment(captureID: record.id, index: descriptor.index)]
 
         case .recordingFinished(let expected, let endedAt, let duration):
+            guard !record.isRemoteIPhoneCapture else { return [] }
             guard record.state == .recording || record.state == .queued else { return [] }
             record.manifest.isFinal = true
             record.manifest.endedAt = endedAt
@@ -130,21 +208,27 @@ public enum WatchCaptureReducer {
             record.manifest.expectedFinalSegmentCount = expected
             // Recording is over: the record now lives in delivery states.
             record.state = record.acceptedSegmentIndices.isEmpty ? .queued : .transferring
+            let unsent = record.undispatchedTransferIndices
+            record.dispatchedSegmentIndices.formUnion(unsent)
             record.updatedAt = now
             var effects: [WatchCaptureEffect] = [.persist, .sendManifest(captureID: record.id)]
-            effects.append(contentsOf: resendEffects(for: record))
+            effects.append(contentsOf: unsent.map { .sendSegment(captureID: record.id, index: $0) })
             return effects
 
         case .segmentTransferScheduled(let index):
             guard record.segments.contains(where: { $0.index == index }) else { return [] }
+            let inserted = record.dispatchedSegmentIndices.insert(index).inserted
             let next = nextDeliveryState(record)
-            guard next != record.state else { return [] }
+            guard inserted || next != record.state else { return [] }
             record.state = next
             record.updatedAt = now
             return [.persist]
 
         case .receipt(let receipt):
             return applyReceipt(receipt, to: &record, now: now)
+
+        case .remoteCommandAck(let ack):
+            return applyRemoteCommandAck(ack, to: &record, now: now)
 
         case .statusUpdate(let update):
             guard update.captureID == record.id else { return [] }
@@ -165,28 +249,53 @@ public enum WatchCaptureReducer {
 
         case .resultReceived(let summary):
             guard summary.captureID == record.id else { return [] }
-            // Idempotent: terminal states absorb duplicate results.
-            guard record.state != .completed, record.state != .failed else { return [] }
+            let canUpgradeFailedRetry =
+                record.state == .failed
+                && summary.terminalState == .completed
+                && (record.importReceiptReceived || record.isRemoteIPhoneCapture)
+                && (record.result == nil || summary.updatedAt >= record.result!.updatedAt)
+            // Idempotent: terminal states absorb duplicate results, except a
+            // newer completed result from an iPhone-side retry of a failed job.
+            guard (record.state != .completed && record.state != .failed) || canUpgradeFailedRetry else {
+                return []
+            }
             record.result = summary
             record.state = summary.terminalState == .completed ? .completed : .failed
-            record.failureReason = summary.failureReason
+            record.failureReason = summary.terminalState == .completed ? nil : summary.failureReason
+            if record.isRemoteIPhoneCapture {
+                record.manifest.isFinal = true
+                record.manifest.endedAt = record.manifest.endedAt ?? summary.updatedAt
+                if summary.durationSeconds > 0 {
+                    record.manifest.durationSeconds = summary.durationSeconds
+                }
+                if record.manifest.title == nil {
+                    record.manifest.title = summary.resolvedTitle
+                }
+            }
             record.updatedAt = now
             return [.persist]
 
         case .segmentReRequest(let request):
             guard request.captureID == record.id else { return [] }
-            guard record.state.retainsLocalAudio else { return [] }
+            guard record.retainsLocalAudio else { return [] }
             let known = Set(record.segments.map(\.index))
             let resend = request.indices.filter { known.contains($0) }
             guard !resend.isEmpty else { return [] }
             // Force retransfer: clear prior acceptance for those indices.
             record.acceptedSegmentIndices.subtract(resend)
             record.rejectedSegmentIndices.subtract(resend)
+            record.dispatchedSegmentIndices.formUnion(resend)
             record.updatedAt = now
             return [.persist] + resend.map { .sendSegment(captureID: record.id, index: $0) }
 
         case .failed(let reason):
             guard record.state != .completed, record.state != .failed else { return [] }
+            if record.isRemoteIPhoneCapture {
+                record.state = .failed
+                record.failureReason = reason
+                record.updatedAt = now
+                return [.persist]
+            }
             // A recording that already has segments still attempts delivery;
             // only pre-audio failures go terminal here.
             if record.state == .recording, record.segments.isEmpty {
@@ -201,18 +310,24 @@ public enum WatchCaptureReducer {
                 record.manifest.endedAt = record.manifest.endedAt ?? now
                 record.manifest.expectedFinalSegmentCount =
                     record.manifest.expectedFinalSegmentCount ?? record.segments.count
-                record.state = .queued
+                record.state = record.acceptedSegmentIndices.isEmpty ? .queued : .transferring
+                let unsent = record.undispatchedTransferIndices
+                record.dispatchedSegmentIndices.formUnion(unsent)
                 record.updatedAt = now
                 return [.persist, .sendManifest(captureID: record.id)]
-                    + resendEffects(for: record)
+                    + unsent.map { .sendSegment(captureID: record.id, index: $0) }
             }
             record.state = .failed
             record.failureReason = reason
             record.updatedAt = now
             return [.persist]
 
-        case .relaunch(let relaunchNow):
-            return reconcileAfterRelaunch(&record, now: relaunchNow)
+        case .relaunch(let relaunchNow, let activeTransferIndices):
+            return reconcileAfterRelaunch(
+                &record,
+                now: relaunchNow,
+                activeTransferIndices: activeTransferIndices
+            )
         }
     }
 
@@ -240,10 +355,11 @@ public enum WatchCaptureReducer {
                 // Rejections always trigger a resend while we still hold
                 // the audio — integrity mismatches and retryLater are both
                 // recoverable by retransfer.
-                guard record.state.retainsLocalAudio else { return [] }
+                guard record.retainsLocalAudio else { return [] }
                 guard record.segments.contains(where: { $0.index == index }) else { return [] }
                 record.rejectedSegmentIndices.insert(index)
                 record.acceptedSegmentIndices.remove(index)
+                record.dispatchedSegmentIndices.insert(index)
                 record.updatedAt = now
                 return [.persist, .sendSegment(captureID: record.id, index: index)]
             }
@@ -259,7 +375,75 @@ public enum WatchCaptureReducer {
                 record.state = .imported
             }
             record.updatedAt = now
+            if record.isRemoteIPhoneCapture {
+                return [.persist]
+            }
             return [.persist, .deleteLocalAudio(captureID: record.id)]
+        }
+    }
+
+    // MARK: - Remote Command Acknowledgements
+
+    private static func applyRemoteCommandAck(
+        _ ack: WatchRemoteCommandAck,
+        to record: inout WatchCaptureRecord,
+        now: Date
+    ) -> [WatchCaptureEffect] {
+        guard ack.captureID == record.id else { return [] }
+        guard record.isRemoteIPhoneCapture else { return [] }
+        guard record.state != .completed else { return [] }
+
+        switch ack.action {
+        case .startRecording:
+            guard record.state == .queued else { return [] }
+            if ack.accepted {
+                record.state = .recording
+                record.failureReason = nil
+                record.updatedAt = now
+                return [.persist]
+            } else {
+                record.state = .failed
+                record.failureReason = ack.reason.rawValue
+                record.updatedAt = now
+                return [.persist]
+            }
+
+        case .stopRecording:
+            guard record.state == .recording || record.state == .queued else { return [] }
+            if ack.accepted {
+                record.manifest.isFinal = true
+                record.manifest.endedAt = record.manifest.endedAt ?? now
+                record.state = .imported
+                record.updatedAt = now
+                return [.persist]
+            }
+            if ack.reason == .captureNotFound {
+                record.state = .failed
+                record.failureReason = ack.reason.rawValue
+                record.updatedAt = now
+                return [.persist]
+            }
+            // Transient reachability or busy errors leave the capture alive
+            // so a fallback reliable stop or iPhone-side stop can still finish.
+            return []
+
+        case .cancelRecording:
+            guard record.state != .failed else { return [] }
+            if ack.accepted {
+                record.manifest.isFinal = true
+                record.manifest.endedAt = record.manifest.endedAt ?? now
+                record.state = .failed
+                record.failureReason = WatchRemoteCommandAck.Reason.cancelled.rawValue
+                record.updatedAt = now
+                return [.persist]
+            }
+            if ack.reason == .captureNotFound {
+                record.state = .failed
+                record.failureReason = ack.reason.rawValue
+                record.updatedAt = now
+                return [.persist]
+            }
+            return []
         }
     }
 
@@ -276,18 +460,27 @@ public enum WatchCaptureReducer {
         }
     }
 
-    private static func resendEffects(for record: WatchCaptureRecord) -> [WatchCaptureEffect] {
-        record.pendingTransferIndices.map { .sendSegment(captureID: record.id, index: $0) }
-    }
-
-    /// Relaunch reconciliation: a record still marked `recording` when the
-    /// process comes back means the recording died with the process. The
-    /// durable segments on disk are preserved, the manifest is finalized to
-    /// them, and the capture is queued for delivery.
+    /// Relaunch reconciliation: a local Watch record still marked `recording`
+    /// when the process comes back means the recording died with the process.
+    /// The durable segments on disk are preserved, the manifest is finalized
+    /// to them, and any segment not already in flight is queued for delivery.
     private static func reconcileAfterRelaunch(
         _ record: inout WatchCaptureRecord,
-        now: Date
+        now: Date,
+        activeTransferIndices: Set<Int>
     ) -> [WatchCaptureEffect] {
+        if record.isRemoteIPhoneCapture {
+            switch record.state {
+            case .queued:
+                record.state = .failed
+                record.failureReason = "interrupted"
+                record.updatedAt = now
+                return [.persist]
+            case .recording, .transferring, .imported, .transcribing, .completed, .failed:
+                return []
+            }
+        }
+
         switch record.state {
         case .recording:
             guard !record.segments.isEmpty else {
@@ -300,18 +493,23 @@ public enum WatchCaptureReducer {
             record.manifest.endedAt = record.manifest.endedAt ?? now
             record.manifest.expectedFinalSegmentCount =
                 record.manifest.expectedFinalSegmentCount ?? record.segments.count
-            record.state = .queued
+            record.state = record.acceptedSegmentIndices.isEmpty ? .queued : .transferring
+            let toSend = record.pendingTransferIndices.filter { !activeTransferIndices.contains($0) }
+            record.dispatchedSegmentIndices = Set(toSend).union(activeTransferIndices)
             record.updatedAt = now
             return [.persist, .sendManifest(captureID: record.id)]
-                + resendEffects(for: record)
+                + toSend.map { .sendSegment(captureID: record.id, index: $0) }
 
         case .queued, .transferring:
-            // Resume delivery of anything unacknowledged.
+            // Resume delivery of anything unacknowledged and not already in flight.
+            let toSend = record.pendingTransferIndices.filter { !activeTransferIndices.contains($0) }
+            record.dispatchedSegmentIndices = Set(toSend).union(activeTransferIndices)
+            record.updatedAt = now
             var effects: [WatchCaptureEffect] = [.persist]
             if record.manifest.isFinal {
                 effects.append(.sendManifest(captureID: record.id))
             }
-            effects.append(contentsOf: resendEffects(for: record))
+            effects.append(contentsOf: toSend.map { .sendSegment(captureID: record.id, index: $0) })
             return effects
 
         case .imported, .transcribing, .completed, .failed:

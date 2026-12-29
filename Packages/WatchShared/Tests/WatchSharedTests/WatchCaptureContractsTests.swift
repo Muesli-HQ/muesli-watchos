@@ -41,12 +41,77 @@ final class WatchCaptureContractsTests: XCTestCase {
             commandID: commandID,
             captureID: UUID(),
             kind: .meeting,
-            action: .stopRecording
+            action: .stopRecording,
+            title: "Standup"
         )
         let envelope = try WatchTransportEnvelope.encode(command, type: .remoteCommand)
         let decoded = try envelope.decode(WatchRemoteCommand.self)
         XCTAssertEqual(decoded.commandID, commandID)
         XCTAssertEqual(decoded.action, .stopRecording)
+        XCTAssertEqual(decoded.title, "Standup")
+    }
+
+    func testRemoteCommandAckRoundTripsWithAvailabilityAndAllReasons() throws {
+        let captureID = UUID()
+        let availability = WatchPhoneAvailability(
+            isReachable: true,
+            microphoneReadiness: .recorderBusy,
+            activeCaptureID: captureID
+        )
+        for reason in WatchRemoteCommandAck.Reason.allCases {
+            let ack = WatchRemoteCommandAck(
+                commandID: UUID(),
+                captureID: captureID,
+                action: .startRecording,
+                accepted: reason == .started || reason == .duplicateAccepted,
+                reason: reason,
+                availability: availability
+            )
+            let envelope = try WatchTransportEnvelope.encode(ack, type: .remoteCommandAck)
+            XCTAssertEqual(envelope.type, .remoteCommandAck)
+            XCTAssertEqual(try envelope.decode(WatchRemoteCommandAck.self), ack)
+        }
+    }
+
+    func testHistorySyncSortsNewestFirstAndCapsAtTwenty() throws {
+        let summaries = (0..<25).map { idx in
+            WatchResultSummary(
+                captureID: UUID(),
+                kind: idx.isMultiple(of: 2) ? .quickDictation : .meeting,
+                source: idx.isMultiple(of: 3) ? .watchRemoteIPhone : .watch,
+                terminalState: .completed,
+                resolvedTitle: "Capture \(idx)",
+                durationSeconds: Double(idx + 10),
+                wordCount: idx * 5,
+                transcriptPreview: "preview \(idx)",
+                updatedAt: Date(timeIntervalSince1970: Double(1_000 + idx))
+            )
+        }
+        let sync = WatchHistorySync(summaries: summaries.shuffled())
+        XCTAssertEqual(sync.summaries.count, WatchResultSummary.watchHistoryLimit)
+        XCTAssertEqual(sync.summaries.first?.resolvedTitle, "Capture 24")
+        XCTAssertEqual(sync.summaries.last?.resolvedTitle, "Capture 5")
+
+        let envelope = try WatchTransportEnvelope.encode(sync, type: .historySync)
+        XCTAssertEqual(try envelope.decode(WatchHistorySync.self), sync)
+    }
+
+    func testSegmentTransferKeyDecodesFromEnvelopeAndMetadata() throws {
+        let captureID = UUID()
+        let data = TestFixtures.segmentData(index: 4)
+        let descriptor = TestFixtures.descriptor(captureID: captureID, index: 4, data: data)
+        let envelope = try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor)
+
+        let expected = WatchSegmentTransferKey(captureID: captureID, index: 4)
+        XCTAssertEqual(WatchSegmentTransferKey(envelope: envelope), expected)
+        XCTAssertEqual(WatchSegmentTransferKey(metadata: envelope.asDictionary()), expected)
+
+        let manifestEnvelope = try WatchTransportEnvelope.encode(
+            TestFixtures.manifest(captureID: captureID, expectedSegments: 1),
+            type: .manifest
+        )
+        XCTAssertNil(WatchSegmentTransferKey(envelope: manifestEnvelope))
+        XCTAssertNil(WatchSegmentTransferKey(metadata: [:]))
     }
 
     func testPhoneAvailabilityGatesRemoteMicrophone() {

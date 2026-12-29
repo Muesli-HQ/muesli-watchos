@@ -215,8 +215,7 @@ public struct WatchTransferReceipt: Codable, Sendable, Equatable {
 
 /// Idempotent command for iPhone-owned capture. `commandID` is the
 /// idempotency key: redelivery of the same command must not start, stop,
-/// or cancel twice. Contracts only in this draft — the iPhone Mic control
-/// implementation is a later phase.
+/// or cancel twice.
 public struct WatchRemoteCommand: Codable, Sendable, Equatable {
     public enum Action: String, Codable, Sendable, Equatable {
         case startRecording
@@ -230,6 +229,7 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable {
     public var kind: WatchCaptureKind
     public var action: Action
     public var issuedAt: Date
+    public var title: String?
 
     public init(
         schemaVersion: Int = WatchSchema.current,
@@ -237,13 +237,64 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable {
         captureID: UUID,
         kind: WatchCaptureKind,
         action: Action,
-        issuedAt: Date = Date()
+        issuedAt: Date = Date(),
+        title: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.commandID = commandID
         self.captureID = captureID
         self.kind = kind
         self.action = action
+        self.issuedAt = issuedAt
+        self.title = title
+    }
+}
+
+// MARK: - WatchRemoteCommandAck
+
+/// iPhone → Watch acknowledgement for a `WatchRemoteCommand`. Delivered via
+/// `WCSession.sendMessage` reply handler when reachable and/or reliably over
+/// `transferUserInfo` for fallback commands.
+public struct WatchRemoteCommandAck: Codable, Sendable, Equatable {
+    public enum Reason: String, Codable, Sendable, Equatable, CaseIterable {
+        case started
+        case stopped
+        case cancelled
+        case duplicateAccepted
+        case phoneBusy
+        case microphoneUnauthorized
+        case engineUnavailable
+        case backgroundUnavailable
+        case captureNotFound
+        case unsupportedSchema
+    }
+
+    public var schemaVersion: Int
+    public var commandID: UUID
+    public var captureID: UUID
+    public var action: WatchRemoteCommand.Action
+    public var accepted: Bool
+    public var reason: Reason
+    public var availability: WatchPhoneAvailability?
+    public var issuedAt: Date
+
+    public init(
+        schemaVersion: Int = WatchSchema.current,
+        commandID: UUID,
+        captureID: UUID,
+        action: WatchRemoteCommand.Action,
+        accepted: Bool,
+        reason: Reason,
+        availability: WatchPhoneAvailability? = nil,
+        issuedAt: Date = Date()
+    ) {
+        self.schemaVersion = schemaVersion
+        self.commandID = commandID
+        self.captureID = captureID
+        self.action = action
+        self.accepted = accepted
+        self.reason = reason
+        self.availability = availability
         self.issuedAt = issuedAt
     }
 }
@@ -400,5 +451,68 @@ public struct WatchResultSummary: Codable, Sendable, Equatable, Identifiable {
         guard kind == .quickDictation else { return "" }
         guard transcript.count > transcriptPreviewLimit else { return transcript }
         return String(transcript.prefix(transcriptPreviewLimit))
+    }
+}
+
+// MARK: - WatchHistorySync
+
+/// Phone → Watch batch sync of up to 20 most recent Watch-originated
+/// result summaries so Watch history converges after reinstalls, remote
+/// iPhone captures, or iPhone-side retries.
+public struct WatchHistorySync: Codable, Sendable, Equatable {
+    public var schemaVersion: Int
+    public var summaries: [WatchResultSummary]
+    public var updatedAt: Date
+
+    public init(
+        schemaVersion: Int = WatchSchema.current,
+        summaries: [WatchResultSummary],
+        updatedAt: Date = Date()
+    ) {
+        self.schemaVersion = schemaVersion
+        self.summaries = Array(
+            summaries
+                .sorted { lhs, rhs in
+                    if lhs.updatedAt != rhs.updatedAt {
+                        return lhs.updatedAt > rhs.updatedAt
+                    }
+                    return lhs.captureID.uuidString < rhs.captureID.uuidString
+                }
+                .prefix(WatchResultSummary.watchHistoryLimit)
+        )
+        self.updatedAt = updatedAt
+    }
+}
+
+// MARK: - WatchSegmentTransferKey
+
+/// Identifies a single audio segment transfer in flight (for example from
+/// `WCSession.outstandingFileTransfers`) so relaunch reconciliation does
+/// not enqueue duplicate file transfers.
+public struct WatchSegmentTransferKey: Hashable, Sendable {
+    public var captureID: UUID
+    public var index: Int
+
+    public init(captureID: UUID, index: Int) {
+        self.captureID = captureID
+        self.index = index
+    }
+
+    public init?(envelope: WatchTransportEnvelope) {
+        guard
+            envelope.type == .segmentDescriptor,
+            let descriptor = try? envelope.decode(WatchAudioSegmentDescriptor.self)
+        else {
+            return nil
+        }
+        self.captureID = descriptor.captureID
+        self.index = descriptor.index
+    }
+
+    public init?(metadata: [String: Any]) {
+        guard let envelope = WatchTransportEnvelope(dictionary: metadata) else {
+            return nil
+        }
+        self.init(envelope: envelope)
     }
 }

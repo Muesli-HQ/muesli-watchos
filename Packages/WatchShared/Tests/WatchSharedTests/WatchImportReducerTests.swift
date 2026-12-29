@@ -222,4 +222,146 @@ final class WatchImportReducerTests: XCTestCase {
         XCTAssertEqual(results.first?.terminalState, .failed)
         XCTAssertEqual(results.first?.failureReason, "engineFailure")
     }
+
+    func testZeroExpectedSegmentManifestNeverCompletesStagingOrDeletesAudio() {
+        var job = makeJob()
+        let effects = WatchImportReducer.reduce(&job, .manifestReceived(TestFixtures.manifest(
+            captureID: job.captureID,
+            isFinal: true,
+            expectedSegments: 0
+        )))
+
+        XCTAssertEqual(job.state, .receiving)
+        XCTAssertFalse(job.allExpectedSegmentsVerified)
+        XCTAssertTrue(job.missingSegmentIndices.isEmpty)
+        XCTAssertFalse(effects.contains { effect in
+            if case .sendReceipt(let receipt) = effect, case .importComplete = receipt.subject {
+                return true
+            }
+            return false
+        })
+    }
+
+    func testNonContiguousSegmentsAreNotConsideredAllVerified() {
+        var job = makeJob()
+        _ = WatchImportReducer.reduce(&job, .manifestReceived(TestFixtures.manifest(
+            captureID: job.captureID,
+            isFinal: true,
+            expectedSegments: 2
+        )))
+        let seg0 = TestFixtures.segmentData(index: 0)
+        let seg2 = TestFixtures.segmentData(index: 2)
+        _ = WatchImportReducer.reduce(&job, .segmentStaged(
+            descriptor: TestFixtures.descriptor(captureID: job.captureID, index: 0, data: seg0),
+            verification: .verified
+        ))
+        _ = WatchImportReducer.reduce(&job, .segmentStaged(
+            descriptor: TestFixtures.descriptor(captureID: job.captureID, index: 2, data: seg2),
+            verification: .verified
+        ))
+
+        XCTAssertEqual(job.missingSegmentIndices, [1])
+        XCTAssertFalse(job.allExpectedSegmentsVerified)
+        XCTAssertEqual(job.state, .receiving)
+    }
+
+    func testRetryTranscriptionRequeuesFailedJobWithStagedSegments() {
+        var job = makeJob()
+        _ = WatchImportReducer.reduce(&job, .manifestReceived(TestFixtures.manifest(
+            captureID: job.captureID,
+            isFinal: true,
+            expectedSegments: 1
+        )))
+        _ = stageAllSegments(&job, count: 1)
+        _ = WatchImportReducer.reduce(&job, .transcriptionQueued)
+        _ = WatchImportReducer.reduce(&job, .transcriptionStarted)
+        _ = WatchImportReducer.reduce(&job, .failed(reason: "modelUnavailable"))
+        XCTAssertEqual(job.state, .failed)
+        XCTAssertNotNil(job.failureReason)
+        XCTAssertNotNil(job.result)
+
+        let retryEffects = WatchImportReducer.reduce(&job, .retryTranscription)
+        XCTAssertEqual(retryEffects, [.persist])
+        XCTAssertEqual(job.state, .queued)
+        XCTAssertNil(job.failureReason)
+        XCTAssertNil(job.result)
+
+        // Retrying a non-failed job is a no-op.
+        XCTAssertTrue(WatchImportReducer.reduce(&job, .retryTranscription).isEmpty)
+    }
+
+    func testRetryTranscriptionIgnoredWhenSegmentsNotStaged() {
+        var job = makeJob()
+        _ = WatchImportReducer.reduce(&job, .failed(reason: "corrupted"))
+        XCTAssertEqual(job.state, .failed)
+
+        let retryEffects = WatchImportReducer.reduce(&job, .retryTranscription)
+        XCTAssertTrue(retryEffects.isEmpty)
+        XCTAssertEqual(job.state, .failed)
+    }
+
+    func testDuplicateFinalManifestOnCompletedJobReemitsImportReceiptAndResult() {
+        var job = makeJob()
+        let finalManifest = TestFixtures.manifest(
+            captureID: job.captureID,
+            isFinal: true,
+            expectedSegments: 1
+        )
+        _ = WatchImportReducer.reduce(&job, .manifestReceived(finalManifest))
+        _ = stageAllSegments(&job, count: 1)
+        _ = WatchImportReducer.reduce(&job, .transcriptionQueued)
+        _ = WatchImportReducer.reduce(&job, .transcriptionStarted)
+        let summary = TestFixtures.summary(captureID: job.captureID)
+        _ = WatchImportReducer.reduce(&job, .transcriptionFinished(summary))
+        let snapshotBefore = job
+
+        // Lost-receipt convergence: final manifest re-emits importComplete + summary without mutating job.
+        let effects = WatchImportReducer.reduce(&job, .manifestReceived(finalManifest))
+        XCTAssertEqual(job, snapshotBefore)
+        XCTAssertFalse(effects.contains(.persist))
+        XCTAssertTrue(effects.contains { effect in
+            guard case .sendReceipt(let receipt) = effect else { return false }
+            if case .importComplete(let id) = receipt.subject {
+                return id == job.captureID && receipt.verdict == .accepted && receipt.reason == .duplicateAccepted
+            }
+            return false
+        })
+        XCTAssertTrue(effects.contains(.publishResult(summary)))
+
+        // Interim late manifest on a completed job is ignored.
+        let interim = WatchImportReducer.reduce(&job, .manifestReceived(TestFixtures.manifest(
+            captureID: job.captureID,
+            isFinal: false
+        )))
+        XCTAssertTrue(interim.isEmpty)
+    }
+
+    func testDuplicateFinalManifestWhileTranscribingReemitsImportReceiptAndStatus() {
+        var job = makeJob()
+        let finalManifest = TestFixtures.manifest(
+            captureID: job.captureID,
+            isFinal: true,
+            expectedSegments: 1
+        )
+        _ = WatchImportReducer.reduce(&job, .manifestReceived(finalManifest))
+        _ = stageAllSegments(&job, count: 1)
+        _ = WatchImportReducer.reduce(&job, .transcriptionQueued)
+        _ = WatchImportReducer.reduce(&job, .transcriptionStarted)
+        let snapshotBefore = job
+
+        let effects = WatchImportReducer.reduce(&job, .manifestReceived(finalManifest))
+        XCTAssertEqual(job, snapshotBefore)
+        XCTAssertFalse(effects.contains(.persist))
+        XCTAssertTrue(effects.contains { effect in
+            guard case .sendReceipt(let receipt) = effect else { return false }
+            if case .importComplete(let id) = receipt.subject {
+                return id == job.captureID && receipt.verdict == .accepted
+            }
+            return false
+        })
+        XCTAssertTrue(effects.contains { effect in
+            guard case .sendStatus(let status) = effect else { return false }
+            return status.phase == .transcribing
+        })
+    }
 }

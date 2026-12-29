@@ -35,23 +35,35 @@ public final class MockWatchTransportHub {
     // MARK: - Sinks
 
     public func makeWatchSink() -> WatchTransportSink {
-        Sink { [weak self] item in
-            self?.route(item, direction: .watchToPhone)
-        } publishContext: { _ in
-            // The Watch never publishes context.
-        }
+        Sink(
+            router: { [weak self] item in
+                self?.route(item, direction: .watchToPhone)
+            },
+            publishContext: { _ in
+                // The Watch never publishes context.
+            },
+            isConnected: { [weak self] in
+                self?.isConnected ?? false
+            }
+        )
     }
 
     public func makePhoneSink() -> WatchTransportSink {
-        Sink { [weak self] item in
-            self?.route(item, direction: .phoneToWatch)
-        } publishContext: { [weak self] envelope in
-            // Replaceable: latest wins, delivered immediately.
-            self?.latestPhoneContext = envelope
-            if self?.isConnected == true {
-                self?.watchReceiver?.receive(envelope)
+        Sink(
+            router: { [weak self] item in
+                self?.route(item, direction: .phoneToWatch)
+            },
+            publishContext: { [weak self] envelope in
+                // Replaceable: latest wins, delivered immediately.
+                self?.latestPhoneContext = envelope
+                if self?.isConnected == true {
+                    self?.watchReceiver?.receive(envelope)
+                }
+            },
+            isConnected: { [weak self] in
+                self?.isConnected ?? false
             }
-        }
+        )
     }
 
     private enum Direction {
@@ -165,13 +177,16 @@ public final class MockWatchTransportHub {
     private final class Sink: WatchTransportSink, @unchecked Sendable {
         let router: (Item) -> Void
         let contextPublisher: (WatchTransportEnvelope) -> Void
+        let isConnected: () -> Bool
 
         init(
             router: @escaping (Item) -> Void,
-            publishContext: @escaping (WatchTransportEnvelope) -> Void
+            publishContext: @escaping (WatchTransportEnvelope) -> Void,
+            isConnected: @escaping () -> Bool
         ) {
             self.router = router
             self.contextPublisher = publishContext
+            self.isConnected = isConnected
         }
 
         func enqueueReliable(_ envelope: WatchTransportEnvelope) {
@@ -190,6 +205,21 @@ public final class MockWatchTransportHub {
             // Immediate delivery is a reachability optimization; the mock
             // treats it as reliable so tests stay deterministic.
             router(.envelope(envelope))
+        }
+
+        func sendImmediate(
+            _ envelope: WatchTransportEnvelope,
+            fallbackToReliable: Bool,
+            replyHandler: (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+        ) {
+            if isConnected() {
+                router(.envelope(envelope))
+            } else {
+                if fallbackToReliable {
+                    router(.envelope(envelope))
+                }
+                replyHandler?(.failure(WatchTransportError.notReachable))
+            }
         }
     }
 }

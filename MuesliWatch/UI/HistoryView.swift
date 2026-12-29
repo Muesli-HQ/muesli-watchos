@@ -55,6 +55,11 @@ private struct CaptureRow: View {
                     .foregroundStyle(MuesliWatchTheme.textSecondary)
                     .lineLimit(4)
                     .padding(.top, MuesliWatchTheme.spacing4)
+            } else if record.state == .failed, let reason = record.failureReason, !reason.isEmpty {
+                Text(reason)
+                    .font(MuesliWatchTheme.caption())
+                    .foregroundStyle(MuesliWatchTheme.destructive)
+                    .lineLimit(2)
             }
         }
         .padding(MuesliWatchTheme.spacing8)
@@ -77,14 +82,17 @@ private struct CaptureRow: View {
         let duration = formattedDuration(
             record.result?.durationSeconds ?? record.manifest.durationSeconds
         )
+        let micTag = (record.result?.source ?? record.manifest.source) == .watchRemoteIPhone
+            ? " · iPhone mic"
+            : ""
         switch record.manifest.kind {
         case .quickDictation:
-            return "\(duration) · \(formattedDate(record.manifest.startedAt))"
+            return "\(duration) · \(formattedDate(record.manifest.startedAt))\(micTag)"
         case .meeting:
             if let result = record.result {
-                return "\(duration) · \(result.wordCount) words"
+                return "\(duration) · \(result.wordCount) words\(micTag)"
             }
-            return duration
+            return "\(duration)\(micTag)"
         }
     }
 

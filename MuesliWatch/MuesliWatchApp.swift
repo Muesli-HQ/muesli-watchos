@@ -10,5 +10,8 @@ struct MuesliWatchApp: App {
                 .environmentObject(coordinator)
                 .background(MuesliWatchTheme.backgroundBase)
         }
+        .backgroundTask(.watchConnectivity) {
+            await coordinator.handleWatchConnectivityBackgroundTask()
+        }
     }
 }
