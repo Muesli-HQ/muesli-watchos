@@ -32,6 +32,9 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
     public var acceptedSegmentIndices: Set<Int>
     public var rejectedSegmentIndices: Set<Int>
     public var dispatchedSegmentIndices: Set<Int>
+    /// Number of bounded retries triggered after a rejected `.importComplete`
+    /// (`reason: .retryLater`) receipt from the iPhone. Reset on relaunch.
+    public var manifestRetryCount: Int
     public var importReceiptReceived: Bool
     public var result: WatchResultSummary?
     public var failureReason: String?
@@ -58,6 +61,7 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
         self.acceptedSegmentIndices = []
         self.rejectedSegmentIndices = []
         self.dispatchedSegmentIndices = []
+        self.manifestRetryCount = 0
         self.importReceiptReceived = false
         self.result = nil
         self.failureReason = nil
@@ -89,6 +93,7 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
         self.acceptedSegmentIndices = []
         self.rejectedSegmentIndices = []
         self.dispatchedSegmentIndices = []
+        self.manifestRetryCount = 0
         self.importReceiptReceived = true
         self.result = summary
         self.failureReason = summary.failureReason
@@ -104,6 +109,8 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
         rejectedSegmentIndices = try container.decode(Set<Int>.self, forKey: .rejectedSegmentIndices)
         dispatchedSegmentIndices =
             try container.decodeIfPresent(Set<Int>.self, forKey: .dispatchedSegmentIndices) ?? []
+        manifestRetryCount =
+            try container.decodeIfPresent(Int.self, forKey: .manifestRetryCount) ?? 0
         importReceiptReceived = try container.decode(Bool.self, forKey: .importReceiptReceived)
         result = try container.decodeIfPresent(WatchResultSummary.self, forKey: .result)
         failureReason = try container.decodeIfPresent(String.self, forKey: .failureReason)
@@ -403,7 +410,21 @@ public enum WatchCaptureReducer {
 
         case .importComplete(let captureID):
             guard captureID == record.id else { return [] }
-            guard receipt.verdict == .accepted else { return [] }
+            if receipt.verdict == .rejected {
+                guard
+                    receipt.reason == .retryLater,
+                    !record.importReceiptReceived,
+                    !record.isRemoteIPhoneCapture,
+                    record.manifest.isFinal,
+                    record.state == .queued || record.state == .transferring,
+                    record.manifestRetryCount < Self.maxManifestRetries
+                else {
+                    return []
+                }
+                record.manifestRetryCount += 1
+                record.updatedAt = now
+                return [.persist, .sendManifest(captureID: record.id)]
+            }
             // The durable import receipt: idempotent, and the only event
             // that authorizes local audio deletion.
             guard !record.importReceiptReceived else { return [] }
@@ -497,6 +518,10 @@ public enum WatchCaptureReducer {
         }
     }
 
+    /// Maximum consecutive manifest retries triggered by `.importComplete`
+    /// rejections (`reason: .retryLater`) before pausing until next relaunch.
+    public static let maxManifestRetries = 3
+
     /// Relaunch reconciliation: a local Watch record still marked `recording`
     /// when the process comes back means the recording died with the process.
     /// The durable segments on disk are preserved, the manifest is finalized
@@ -533,6 +558,7 @@ public enum WatchCaptureReducer {
             record.state = record.acceptedSegmentIndices.isEmpty ? .queued : .transferring
             let toSend = record.pendingTransferIndices.filter { !activeTransferIndices.contains($0) }
             record.dispatchedSegmentIndices = Set(toSend).union(activeTransferIndices)
+            record.manifestRetryCount = 0
             record.updatedAt = now
             return [.persist, .sendManifest(captureID: record.id)]
                 + toSend.map { .sendSegment(captureID: record.id, index: $0) }
@@ -541,6 +567,7 @@ public enum WatchCaptureReducer {
             // Resume delivery of anything unacknowledged and not already in flight.
             let toSend = record.pendingTransferIndices.filter { !activeTransferIndices.contains($0) }
             record.dispatchedSegmentIndices = Set(toSend).union(activeTransferIndices)
+            record.manifestRetryCount = 0
             record.updatedAt = now
             var effects: [WatchCaptureEffect] = [.persist]
             if record.manifest.isFinal {

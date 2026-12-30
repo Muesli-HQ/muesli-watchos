@@ -1084,14 +1084,93 @@ final class WatchTransferFlowTests: XCTestCase {
         XCTAssertEqual(acceptedImport?.verdict, .accepted)
         hub.dropPendingPhoneToWatch()
 
-        // 5. Persistence failure on finishTranscription rolls back and withholds result publication.
-        phone.markTranscriptionQueued(captureID: captureID)
-        phone.markTranscriptionStarted(captureID: captureID)
+        // 5. Persistence failure on finishTranscription / fail / lifecycle returns false,
+        //    rolls back state, and withholds result publication; succeeds once persistence recovers.
+        XCTAssertTrue(phone.markTranscriptionQueued(captureID: captureID))
+        XCTAssertTrue(phone.markTranscriptionStarted(captureID: captureID))
         hub.dropPendingPhoneToWatch()
+
         shouldPersist.mutate { $0 = false }
-        phone.finishTranscription(TestFixtures.summary(captureID: captureID))
+        let failedFail = phone.fail(captureID: captureID, reason: "transientError")
+        XCTAssertFalse(failedFail)
         XCTAssertEqual(phone.snapshot[captureID]?.state, .transcribing)
         XCTAssertTrue(publishedResults.value.isEmpty)
         XCTAssertTrue(hub.pendingPhoneToWatch.isEmpty)
+
+        let summary = TestFixtures.summary(captureID: captureID)
+        let finishFailed = phone.finishTranscription(summary)
+        XCTAssertFalse(finishFailed)
+        XCTAssertEqual(phone.snapshot[captureID]?.state, .transcribing)
+        XCTAssertTrue(publishedResults.value.isEmpty)
+        XCTAssertTrue(hub.pendingPhoneToWatch.isEmpty)
+
+        shouldPersist.mutate { $0 = true }
+        let finishSucceeded = phone.finishTranscription(summary)
+        XCTAssertTrue(finishSucceeded)
+        XCTAssertEqual(phone.snapshot[captureID]?.state, .completed)
+        XCTAssertEqual(publishedResults.value, [summary])
+        XCTAssertEqual(hub.pendingPhoneToWatch.count, 1)
+    }
+
+    func testTransientManifestPersistenceFailureAutoRecoversViaBoundedWatchRetry() {
+        let hub = MockWatchTransportHub()
+        hub.isConnected = true
+        let segments = Box<[UUID: [Int: Data]]>([:])
+        let deletedAudio = Box<[UUID]>([])
+        let stagedCaptureIDs = Box<[UUID]>([])
+        let manifestPersistAttempts = Box<Int>(0)
+
+        let watch = WatchTransferSession(
+            sink: hub.makeWatchSink(),
+            segmentDataProvider: { captureID, index in segments.value[captureID]?[index] },
+            persist: { _ in },
+            audioDeletion: { id in deletedAudio.mutate { $0.append(id) } }
+        )
+        let phone = WatchImportSession(
+            sink: hub.makePhoneSink(),
+            stageFile: { _, _, _ in true },
+            persistJob: { job in
+                // Fail ONLY the first final-manifest persistence attempt, then recover.
+                if job.manifest?.isFinal == true {
+                    var attempt = 0
+                    manifestPersistAttempts.mutate {
+                        $0 += 1
+                        attempt = $0
+                    }
+                    return attempt > 1
+                }
+                return true
+            },
+            onResult: { _ in },
+            onStaged: { id in stagedCaptureIDs.mutate { $0.append(id) } }
+        )
+        hub.watchReceiver = watch
+        hub.phoneReceiver = phone
+
+        let record = watch.startCapture(kind: .quickDictation)
+        let bytes = TestFixtures.segmentData(index: 0, bytes: 128)
+        segments.mutate { $0[record.id] = [0: bytes] }
+        watch.apply(
+            .segmentFinalized(TestFixtures.descriptor(
+                captureID: record.id,
+                index: 0,
+                data: bytes,
+                isFinal: true
+            )),
+            captureID: record.id
+        )
+        watch.apply(
+            .recordingFinished(expectedSegmentCount: 1, endedAt: Date(), durationSeconds: 10),
+            captureID: record.id
+        )
+
+        // First manifest write failed → rejected .importComplete(.retryLater) →
+        // Watch auto-retried manifest → second write succeeded without relaunch!
+        XCTAssertEqual(manifestPersistAttempts.value, 2)
+        XCTAssertEqual(phone.snapshot[record.id]?.state, .staged)
+        XCTAssertEqual(stagedCaptureIDs.value, [record.id])
+        XCTAssertEqual(deletedAudio.value, [record.id])
+        XCTAssertEqual(watch.snapshot[record.id]?.state, .imported)
+        XCTAssertEqual(watch.snapshot[record.id]?.manifestRetryCount, 1)
     }
 }

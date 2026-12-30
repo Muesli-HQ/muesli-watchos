@@ -524,4 +524,40 @@ final class WatchCaptureReducerTests: XCTestCase {
         XCTAssertFalse(record.allSegmentsAccepted)
         XCTAssertEqual(record.displayTranscriptPreview, "")
     }
+
+    func testRejectedImportCompleteRetryLaterResendsManifestUpToBoundAndResetsOnRelaunch() {
+        var record = makeRecord()
+        finalizeTwoSegments(&record)
+        _ = WatchCaptureReducer.reduce(
+            &record,
+            .recordingFinished(expectedSegmentCount: 2, endedAt: Date(), durationSeconds: 30)
+        )
+
+        let retryReceipt = WatchTransferReceipt(
+            subject: .importComplete(captureID: record.id),
+            verdict: .rejected,
+            reason: .retryLater
+        )
+        for attempt in 1...WatchCaptureReducer.maxManifestRetries {
+            let effects = WatchCaptureReducer.reduce(&record, .receipt(retryReceipt))
+            XCTAssertEqual(record.manifestRetryCount, attempt)
+            XCTAssertEqual(effects, [.persist, .sendManifest(captureID: record.id)])
+            XCTAssertFalse(record.importReceiptReceived)
+        }
+
+        // Beyond maxManifestRetries, stops retrying to avoid infinite loops.
+        let exhausted = WatchCaptureReducer.reduce(&record, .receipt(retryReceipt))
+        XCTAssertTrue(exhausted.isEmpty)
+        XCTAssertEqual(record.manifestRetryCount, WatchCaptureReducer.maxManifestRetries)
+
+        // Non-retryable rejection (e.g. unsupportedSchema) never triggers resend.
+        _ = WatchCaptureReducer.reduce(&record, .relaunch(now: Date()))
+        XCTAssertEqual(record.manifestRetryCount, 0)
+        let unsupported = WatchCaptureReducer.reduce(&record, .receipt(WatchTransferReceipt(
+            subject: .importComplete(captureID: record.id),
+            verdict: .rejected,
+            reason: .unsupportedSchema
+        )))
+        XCTAssertTrue(unsupported.isEmpty)
+    }
 }

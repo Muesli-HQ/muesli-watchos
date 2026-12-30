@@ -391,23 +391,28 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
 
     // MARK: - Transcription lifecycle (driven by the app's scheduler)
 
-    public func markTranscriptionQueued(captureID: UUID) {
+    @discardableResult
+    public func markTranscriptionQueued(captureID: UUID) -> Bool {
         apply(.transcriptionQueued, captureID: captureID)
     }
 
-    public func markTranscriptionStarted(captureID: UUID) {
+    @discardableResult
+    public func markTranscriptionStarted(captureID: UUID) -> Bool {
         apply(.transcriptionStarted, captureID: captureID)
     }
 
-    public func finishTranscription(_ summary: WatchResultSummary) {
+    @discardableResult
+    public func finishTranscription(_ summary: WatchResultSummary) -> Bool {
         apply(.transcriptionFinished(summary), captureID: summary.captureID)
     }
 
-    public func retryTranscription(captureID: UUID) {
+    @discardableResult
+    public func retryTranscription(captureID: UUID) -> Bool {
         apply(.retryTranscription, captureID: captureID)
     }
 
-    public func fail(captureID: UUID, reason: String) {
+    @discardableResult
+    public func fail(captureID: UUID, reason: String) -> Bool {
         apply(.failed(reason: reason), captureID: captureID)
     }
 
@@ -515,12 +520,13 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         }
     }
 
-    private func apply(_ event: WatchImportEvent, captureID: UUID) {
-        _ = applyReturningEffects(
+    @discardableResult
+    private func apply(_ event: WatchImportEvent, captureID: UUID) -> Bool {
+        applyReturningOutcome(
             event,
             captureID: captureID,
             suppressSegmentReceiptTransport: false
-        )
+        ).persisted
     }
 
     private func applyReturningEffects(
@@ -528,6 +534,18 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         captureID: UUID,
         suppressSegmentReceiptTransport: Bool
     ) -> [WatchImportEffect] {
+        applyReturningOutcome(
+            event,
+            captureID: captureID,
+            suppressSegmentReceiptTransport: suppressSegmentReceiptTransport
+        ).effects
+    }
+
+    private func applyReturningOutcome(
+        _ event: WatchImportEvent,
+        captureID: UUID,
+        suppressSegmentReceiptTransport: Bool
+    ) -> (persisted: Bool, effects: [WatchImportEffect]) {
         enum TransitionOutcome {
             case committed(wasStaged: Bool, isStaged: Bool, wasTerminal: Bool, effects: [WatchImportEffect])
             case persistFailed(fallbackEffects: [WatchImportEffect])
@@ -579,7 +597,7 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
                 notifyLocalResult: false,
                 suppressSegmentReceiptTransport: suppressSegmentReceiptTransport
             )
-            return fallbackEffects
+            return (persisted: false, effects: fallbackEffects)
 
         case .committed(let wasStaged, let isStaged, let wasTerminal, let effects):
             perform(
@@ -590,7 +608,7 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
             if !wasStaged, isStaged {
                 stagedHandler(captureID)
             }
-            return effects
+            return (persisted: true, effects: effects)
         }
     }
 
