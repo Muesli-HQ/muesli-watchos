@@ -10,6 +10,11 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
     private static let handledCommandCacheLimit = 128
 
     private let lock = NSLock()
+    /// Serializes job state transitions + persistence so concurrent updates
+    /// never persist stale snapshots out of order, while keeping `lock`
+    /// unheld during persistence callbacks so callers can read `snapshot`
+    /// without deadlocking.
+    private let mutationLock = NSLock()
     private var jobs: [UUID: WatchImportJob]
     private var _remoteCommandHandler: (@Sendable (_ command: WatchRemoteCommand) -> WatchRemoteCommandAck)?
     private var _asyncRemoteCommandHandler: (@Sendable (_ command: WatchRemoteCommand) async -> WatchRemoteCommandAck)?
@@ -22,6 +27,7 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
     /// value reports whether staging succeeded.
     private let stageFileHandler: @Sendable (_ captureID: UUID, _ index: Int, _ data: Data) -> Bool
     private let persistHandler: @Sendable (_ jobs: [UUID: WatchImportJob]) -> Void
+    private let persistJobHandler: (@Sendable (_ job: WatchImportJob) -> Bool)?
     private let resultHandler: @Sendable (_ summary: WatchResultSummary) -> Void
     /// Called when a job becomes fully staged and is ready to wait behind
     /// the engine queue.
@@ -32,7 +38,8 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         jobs: [UUID: WatchImportJob] = [:],
         sink: WatchTransportSink,
         stageFile: @escaping @Sendable (UUID, Int, Data) -> Bool,
-        persist: @escaping @Sendable ([UUID: WatchImportJob]) -> Void,
+        persist: @escaping @Sendable ([UUID: WatchImportJob]) -> Void = { _ in },
+        persistJob: (@Sendable (WatchImportJob) -> Bool)? = nil,
         onResult: @escaping @Sendable (WatchResultSummary) -> Void,
         onStaged: @escaping @Sendable (UUID) -> Void,
         onRemoteCommand: (@Sendable (WatchRemoteCommand) -> WatchRemoteCommandAck)? = nil,
@@ -45,6 +52,7 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         self.sink = sink
         self.stageFileHandler = stageFile
         self.persistHandler = persist
+        self.persistJobHandler = persistJob
         self.resultHandler = onResult
         self.stagedHandler = onStaged
         self.now = now
@@ -102,7 +110,40 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         guard envelope.type == .segmentDescriptor else { return }
         guard let descriptor = try? envelope.decode(WatchAudioSegmentDescriptor.self) else { return }
 
-        // 1. Durable staging must happen before any acknowledgement. The
+        // 1. Verify byte count + SHA-256 BEFORE staging so a corrupt duplicate
+        //    can never overwrite an already-verified file on disk.
+        let verification = WatchIntegrity.verify(file.data, descriptor: descriptor)
+        guard verification == .verified else {
+            let receipt = WatchTransferReceipt(
+                subject: .segment(captureID: descriptor.captureID, index: descriptor.index),
+                verdict: .rejected,
+                reason: verification,
+                issuedAt: now()
+            )
+            send(receipt)
+            return
+        }
+
+        // 2. Inspect existing job state before touching disk so late deliveries
+        //    never recreate deleted staging directories for terminal jobs or
+        //    overwrite already-verified segments.
+        switch inspectSegmentPrecondition(captureID: descriptor.captureID, index: descriptor.index) {
+        case .terminal:
+            return
+        case .alreadyVerified:
+            let receipt = WatchTransferReceipt(
+                subject: .segment(captureID: descriptor.captureID, index: descriptor.index),
+                verdict: .accepted,
+                reason: .duplicateAccepted,
+                issuedAt: now()
+            )
+            send(receipt)
+            return
+        case .readyToStage:
+            break
+        }
+
+        // 3. Durable staging must happen before any acknowledgement. The
         //    Watch keeps its copy until the durable import receipt, so a
         //    staging failure only costs us a retry.
         guard stageFileHandler(descriptor.captureID, descriptor.index, file.data) else {
@@ -116,21 +157,21 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
             return
         }
 
-        // 2. Verify byte count + SHA-256 against the descriptor.
-        let verification = WatchIntegrity.verify(file.data, descriptor: descriptor)
         apply(
-            .segmentStaged(descriptor: descriptor, verification: verification),
+            .segmentStaged(descriptor: descriptor, verification: .verified),
             captureID: descriptor.captureID
         )
     }
 
     /// Synchronous fast-path receiver for `WCSession.sendMessageData(_:replyHandler:)`.
-    /// Decodes a `WatchFastFileFrame` (`MWF1`), stages the segment bytes
-    /// durably before acknowledging, verifies byte count + SHA-256, advances
-    /// `WatchImportReducer`, and returns the resulting `WatchTransferReceipt`
-    /// envelope to send directly back via `replyHandler`.
+    /// Decodes a `WatchFastFileFrame` (`MWF1`), verifies byte count + SHA-256
+    /// before staging, skips staging for terminal jobs or already-verified
+    /// duplicates, stages fresh verified segments durably before acknowledging,
+    /// advances `WatchImportReducer`, and returns the resulting
+    /// `WatchTransferReceipt` envelope to send directly back via `replyHandler`.
     ///
-    /// Returns `nil` only if `data` is not a valid `MWF1` segment frame.
+    /// Returns `nil` if `data` is not a valid `MWF1` segment frame or if a
+    /// non-verified terminal job has no receipt to emit.
     public func handleIncomingFastFileData(_ data: Data) -> WatchTransportEnvelope? {
         guard
             let frame = WatchFastFileFrame.decode(data),
@@ -140,7 +181,47 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
             return nil
         }
 
-        // 1. Durable staging must happen before any acknowledgement.
+        // 1. Verify byte count + SHA-256 BEFORE staging so a corrupt duplicate
+        //    can never overwrite an already-verified file on disk.
+        let verification = WatchIntegrity.verify(frame.fileData, descriptor: descriptor)
+        guard verification == .verified else {
+            let receipt = WatchTransferReceipt(
+                subject: .segment(captureID: descriptor.captureID, index: descriptor.index),
+                verdict: .rejected,
+                reason: verification,
+                issuedAt: now()
+            )
+            return try? WatchTransportEnvelope.encode(receipt, type: .receipt)
+        }
+
+        // 2. Inspect existing job state before touching disk so late deliveries
+        //    never recreate deleted staging directories for terminal jobs or
+        //    overwrite already-verified segments.
+        switch inspectSegmentPrecondition(captureID: descriptor.captureID, index: descriptor.index) {
+        case .terminal(let canAcknowledgeImportComplete):
+            guard canAcknowledgeImportComplete else { return nil }
+            let receipt = WatchTransferReceipt(
+                subject: .importComplete(captureID: descriptor.captureID),
+                verdict: .accepted,
+                reason: .duplicateAccepted,
+                issuedAt: now()
+            )
+            return try? WatchTransportEnvelope.encode(receipt, type: .receipt)
+
+        case .alreadyVerified:
+            let receipt = WatchTransferReceipt(
+                subject: .segment(captureID: descriptor.captureID, index: descriptor.index),
+                verdict: .accepted,
+                reason: .duplicateAccepted,
+                issuedAt: now()
+            )
+            return try? WatchTransportEnvelope.encode(receipt, type: .receipt)
+
+        case .readyToStage:
+            break
+        }
+
+        // 3. Durable staging must happen before any acknowledgement.
         guard stageFileHandler(descriptor.captureID, descriptor.index, frame.fileData) else {
             let receipt = WatchTransferReceipt(
                 subject: .segment(captureID: descriptor.captureID, index: descriptor.index),
@@ -151,10 +232,9 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
             return try? WatchTransportEnvelope.encode(receipt, type: .receipt)
         }
 
-        // 2. Verify byte count + SHA-256 and advance the reducer.
-        let verification = WatchIntegrity.verify(frame.fileData, descriptor: descriptor)
+        // 4. Advance the reducer and persist durably before acknowledging.
         let effects = applyReturningEffects(
-            .segmentStaged(descriptor: descriptor, verification: verification),
+            .segmentStaged(descriptor: descriptor, verification: .verified),
             captureID: descriptor.captureID,
             suppressSegmentReceiptTransport: true
         )
@@ -175,14 +255,13 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
             return try? WatchTransportEnvelope.encode(primary, type: .receipt)
         }
 
-        // Terminal verified jobs ignore late segments in the reducer; reply
-        // with an accepted duplicate importComplete receipt so the Watch does
-        // not fall back to transferFile on a late fast-path resend.
-        let isTerminalVerified: Bool = withLock {
+        // Fallback if a concurrent transition made the job terminal while
+        // staging was in flight.
+        let isTerminalAckable: Bool = withLock {
             guard let job = jobs[descriptor.captureID] else { return false }
-            return job.state.isTerminal && job.allExpectedSegmentsVerified
+            return job.state == .completed || (job.state.isTerminal && job.allExpectedSegmentsVerified)
         }
-        if isTerminalVerified {
+        if isTerminalAckable {
             let receipt = WatchTransferReceipt(
                 subject: .importComplete(captureID: descriptor.captureID),
                 verdict: .accepted,
@@ -355,9 +434,39 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
 
     // MARK: - Internals
 
+    private enum SegmentPrecondition {
+        case readyToStage
+        case alreadyVerified
+        case terminal(canAcknowledgeImportComplete: Bool)
+    }
+
+    private func inspectSegmentPrecondition(
+        captureID: UUID,
+        index: Int
+    ) -> SegmentPrecondition {
+        withLock {
+            guard let job = jobs[captureID] else { return .readyToStage }
+            if job.state.isTerminal {
+                return .terminal(
+                    canAcknowledgeImportComplete: job.state == .completed || job.allExpectedSegmentsVerified
+                )
+            }
+            if job.verifiedSegments[index] != nil {
+                return .alreadyVerified
+            }
+            return .readyToStage
+        }
+    }
+
     private func withLock<T>(_ body: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
+        return body()
+    }
+
+    private func withMutationLock<T>(_ body: () -> T) -> T {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         return body()
     }
 
@@ -419,25 +528,97 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         captureID: UUID,
         suppressSegmentReceiptTransport: Bool
     ) -> [WatchImportEffect] {
-        let (wasStaged, isStaged, wasTerminal, effects): (Bool, Bool, Bool, [WatchImportEffect]) = withLock {
-            var job = jobs[captureID] ?? WatchImportJob(captureID: captureID, now: now())
-            let wasStaged = job.state == .staged
-            let wasTerminal = job.state.isTerminal
-            let effects = WatchImportReducer.reduce(&job, event, now: now())
-            let isStaged = job.state == .staged
-            jobs[captureID] = job
-            return (wasStaged, isStaged, wasTerminal, effects)
+        enum TransitionOutcome {
+            case committed(wasStaged: Bool, isStaged: Bool, wasTerminal: Bool, effects: [WatchImportEffect])
+            case persistFailed(fallbackEffects: [WatchImportEffect])
         }
 
-        perform(
-            effects,
-            notifyLocalResult: !wasTerminal,
-            suppressSegmentReceiptTransport: suppressSegmentReceiptTransport
-        )
-        if !wasStaged, isStaged {
-            stagedHandler(captureID)
+        let outcome: TransitionOutcome = withMutationLock {
+            let timestamp = now()
+            let existing: WatchImportJob = withLock {
+                jobs[captureID] ?? WatchImportJob(captureID: captureID, now: timestamp)
+            }
+            var candidate = existing
+            let wasStaged = candidate.state == .staged
+            let wasTerminal = candidate.state.isTerminal
+            let effects = WatchImportReducer.reduce(&candidate, event, now: timestamp)
+            let isStaged = candidate.state == .staged
+            let needsPersist = effects.contains(.persist)
+
+            if needsPersist {
+                if let persistJobHandler {
+                    guard persistJobHandler(candidate) else {
+                        return .persistFailed(
+                            fallbackEffects: persistenceFailureEffects(for: event, now: timestamp)
+                        )
+                    }
+                    withLock {
+                        jobs[captureID] = candidate
+                    }
+                } else {
+                    let fullSnapshot: [UUID: WatchImportJob] = withLock {
+                        jobs[captureID] = candidate
+                        return jobs
+                    }
+                    persistHandler(fullSnapshot)
+                }
+            }
+
+            return .committed(
+                wasStaged: wasStaged,
+                isStaged: isStaged,
+                wasTerminal: wasTerminal,
+                effects: effects
+            )
         }
-        return effects
+
+        switch outcome {
+        case .persistFailed(let fallbackEffects):
+            perform(
+                fallbackEffects,
+                notifyLocalResult: false,
+                suppressSegmentReceiptTransport: suppressSegmentReceiptTransport
+            )
+            return fallbackEffects
+
+        case .committed(let wasStaged, let isStaged, let wasTerminal, let effects):
+            perform(
+                effects,
+                notifyLocalResult: !wasTerminal,
+                suppressSegmentReceiptTransport: suppressSegmentReceiptTransport
+            )
+            if !wasStaged, isStaged {
+                stagedHandler(captureID)
+            }
+            return effects
+        }
+    }
+
+    private func persistenceFailureEffects(
+        for event: WatchImportEvent,
+        now: Date
+    ) -> [WatchImportEffect] {
+        switch event {
+        case .segmentStaged(let descriptor, .verified):
+            return [.sendReceipt(WatchTransferReceipt(
+                subject: .segment(captureID: descriptor.captureID, index: descriptor.index),
+                verdict: .rejected,
+                reason: .retryLater,
+                issuedAt: now
+            ))]
+
+        case .manifestReceived(let manifest):
+            return [.sendReceipt(WatchTransferReceipt(
+                subject: .importComplete(captureID: manifest.captureID),
+                verdict: .rejected,
+                reason: .retryLater,
+                issuedAt: now
+            ))]
+
+        case .segmentStaged, .transcriptionQueued, .transcriptionStarted,
+             .transcriptionFinished, .retryTranscription, .failed:
+            return []
+        }
     }
 
     private func perform(
@@ -445,13 +626,11 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         notifyLocalResult: Bool,
         suppressSegmentReceiptTransport: Bool
     ) {
-        var didPersist = false
         for effect in effects {
             switch effect {
             case .persist:
-                guard !didPersist else { continue }
-                didPersist = true
-                persistHandler(snapshot)
+                // Persistence already ran atomically before committing job state.
+                continue
 
             case .sendReceipt(let receipt):
                 if suppressSegmentReceiptTransport, case .segment = receipt.subject {

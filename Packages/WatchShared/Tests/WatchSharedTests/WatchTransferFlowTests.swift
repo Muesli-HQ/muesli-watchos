@@ -823,4 +823,275 @@ final class WatchTransferFlowTests: XCTestCase {
         XCTAssertTrue(rig.stagedCaptureIDs.value.isEmpty)
         XCTAssertTrue(rig.deletedAudio.value.isEmpty)
     }
+
+    func testCorruptDuplicateSegmentDoesNotCallStageFileOrOverwriteVerifiedBytes() throws {
+        let hub = MockWatchTransportHub()
+        hub.isConnected = false
+        let stageCalls = Box<[(UUID, Int, Data)]>([])
+        let stagedFiles = Box<[String: Data]>([:])
+
+        let phone = WatchImportSession(
+            sink: hub.makePhoneSink(),
+            stageFile: { captureID, index, data in
+                stageCalls.mutate { $0.append((captureID, index, data)) }
+                stagedFiles.mutate { $0["\(captureID.uuidString)-\(index)"] = data }
+                return true
+            },
+            persist: { _ in },
+            onResult: { _ in },
+            onStaged: { _ in }
+        )
+
+        let captureID = UUID()
+        let validBytes = TestFixtures.segmentData(index: 0, bytes: 256)
+        let corruptBytes = Data(repeating: 0xAA, count: 256)
+        let descriptor = TestFixtures.descriptor(captureID: captureID, index: 0, data: validBytes, isFinal: true)
+        let envelope = try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor)
+
+        // 1. Initial valid delivery stages once and verifies.
+        phone.receiveFile(WatchFilePayload(suggestedName: "seg0.m4a", data: validBytes), envelope: envelope)
+        XCTAssertEqual(stageCalls.value.count, 1)
+        XCTAssertEqual(stagedFiles.value["\(captureID.uuidString)-0"], validBytes)
+        XCTAssertEqual(phone.snapshot[captureID]?.verifiedSegments[0], descriptor)
+        hub.dropPendingPhoneToWatch()
+
+        // 2. Corrupt duplicate over receiveFile must NOT call stageFile or overwrite disk bytes.
+        phone.receiveFile(WatchFilePayload(suggestedName: "seg0.m4a", data: corruptBytes), envelope: envelope)
+        XCTAssertEqual(stageCalls.value.count, 1)
+        XCTAssertEqual(stagedFiles.value["\(captureID.uuidString)-0"], validBytes)
+        let reliableReceipt = try XCTUnwrap(hub.pendingPhoneToWatch.compactMap { item -> WatchTransferReceipt? in
+            guard case .envelope(let env) = item, env.type == .receipt else { return nil }
+            return try? env.decode(WatchTransferReceipt.self)
+        }.first)
+        XCTAssertEqual(reliableReceipt.verdict, .rejected)
+        XCTAssertEqual(reliableReceipt.reason, .integrityMismatch)
+        hub.dropPendingPhoneToWatch()
+
+        // 3. Corrupt duplicate over handleIncomingFastFileData must NOT call stageFile either.
+        let corruptFrame = try WatchFastFileFrame.encode(envelope: envelope, fileData: corruptBytes)
+        let fastCorruptReply = try XCTUnwrap(phone.handleIncomingFastFileData(corruptFrame))
+        let fastCorruptReceipt = try fastCorruptReply.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(stageCalls.value.count, 1)
+        XCTAssertEqual(stagedFiles.value["\(captureID.uuidString)-0"], validBytes)
+        XCTAssertEqual(fastCorruptReceipt.verdict, .rejected)
+        XCTAssertEqual(fastCorruptReceipt.reason, .integrityMismatch)
+
+        // 4. Valid duplicate over BOTH receiveFile and handleIncomingFastFileData must NOT re-stage.
+        phone.receiveFile(WatchFilePayload(suggestedName: "seg0.m4a", data: validBytes), envelope: envelope)
+        XCTAssertEqual(stageCalls.value.count, 1)
+        let dupReliableReceipt = try XCTUnwrap(hub.pendingPhoneToWatch.compactMap { item -> WatchTransferReceipt? in
+            guard case .envelope(let env) = item, env.type == .receipt else { return nil }
+            return try? env.decode(WatchTransferReceipt.self)
+        }.first)
+        XCTAssertEqual(dupReliableReceipt.verdict, .accepted)
+        XCTAssertEqual(dupReliableReceipt.reason, .duplicateAccepted)
+
+        let validFrame = try WatchFastFileFrame.encode(envelope: envelope, fileData: validBytes)
+        let fastDupReply = try XCTUnwrap(phone.handleIncomingFastFileData(validFrame))
+        let fastDupReceipt = try fastDupReply.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(stageCalls.value.count, 1)
+        XCTAssertEqual(fastDupReceipt.verdict, .accepted)
+        XCTAssertEqual(fastDupReceipt.reason, .duplicateAccepted)
+    }
+
+    func testLateDeliveryToTerminalJobDoesNotStageOrRecreateDirectory() throws {
+        let hub = MockWatchTransportHub()
+        hub.isConnected = false
+        let stageCallCount = Box<Int>(0)
+
+        let phone = WatchImportSession(
+            sink: hub.makePhoneSink(),
+            stageFile: { _, _, _ in
+                stageCallCount.mutate { $0 += 1 }
+                return true
+            },
+            persist: { _ in },
+            onResult: { _ in },
+            onStaged: { _ in }
+        )
+
+        let captureID = UUID()
+        let bytes = TestFixtures.segmentData(index: 0, bytes: 128)
+        let descriptor = TestFixtures.descriptor(captureID: captureID, index: 0, data: bytes, isFinal: true)
+        let segEnvelope = try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor)
+        let manifestEnvelope = try WatchTransportEnvelope.encode(
+            TestFixtures.manifest(captureID: captureID, isFinal: true, expectedSegments: 1),
+            type: .manifest
+        )
+
+        // Complete the job end-to-end.
+        phone.receiveFile(WatchFilePayload(suggestedName: "seg0.m4a", data: bytes), envelope: segEnvelope)
+        phone.receive(manifestEnvelope)
+        phone.markTranscriptionQueued(captureID: captureID)
+        phone.markTranscriptionStarted(captureID: captureID)
+        phone.finishTranscription(TestFixtures.summary(captureID: captureID))
+        XCTAssertEqual(phone.snapshot[captureID]?.state, .completed)
+        XCTAssertEqual(stageCallCount.value, 1)
+        hub.dropPendingPhoneToWatch()
+
+        // Late receiveFile on a .completed job: zero staging calls, zero receipts.
+        phone.receiveFile(WatchFilePayload(suggestedName: "seg0.m4a", data: bytes), envelope: segEnvelope)
+        XCTAssertEqual(stageCallCount.value, 1)
+        XCTAssertTrue(hub.pendingPhoneToWatch.isEmpty)
+
+        // Late handleIncomingFastFileData on a .completed job: zero staging calls,
+        // returns accepted .importComplete (.duplicateAccepted) receipt.
+        let frame = try WatchFastFileFrame.encode(envelope: segEnvelope, fileData: bytes)
+        let fastReply = try XCTUnwrap(phone.handleIncomingFastFileData(frame))
+        let fastReceipt = try fastReply.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(stageCallCount.value, 1)
+        XCTAssertEqual(fastReceipt.subject, .importComplete(captureID: captureID))
+        XCTAssertEqual(fastReceipt.verdict, .accepted)
+        XCTAssertEqual(fastReceipt.reason, .duplicateAccepted)
+
+        // Late delivery to a pre-staging .failed job: zero staging calls, returns nil on fast path.
+        let failedID = UUID()
+        phone.fail(captureID: failedID, reason: "corrupted")
+        let failedDesc = TestFixtures.descriptor(captureID: failedID, index: 0, data: bytes, isFinal: true)
+        let failedEnv = try WatchTransportEnvelope.encode(failedDesc, type: .segmentDescriptor)
+        let failedFrame = try WatchFastFileFrame.encode(envelope: failedEnv, fileData: bytes)
+        XCTAssertNil(phone.handleIncomingFastFileData(failedFrame))
+        phone.receiveFile(WatchFilePayload(suggestedName: "seg0.m4a", data: bytes), envelope: failedEnv)
+        XCTAssertEqual(stageCallCount.value, 1)
+    }
+
+    func testPersistJobReceivesOnlySingleChangedJobNotUnrelatedJobs() throws {
+        let hub = MockWatchTransportHub()
+        hub.isConnected = false
+        let legacyPersistCount = Box<Int>(0)
+        let persistedJobs = Box<[WatchImportJob]>([])
+
+        let phone = WatchImportSession(
+            sink: hub.makePhoneSink(),
+            stageFile: { _, _, _ in true },
+            persist: { _ in legacyPersistCount.mutate { $0 += 1 } },
+            persistJob: { job in
+                persistedJobs.mutate { $0.append(job) }
+                return true
+            },
+            onResult: { _ in },
+            onStaged: { _ in }
+        )
+
+        let idA = UUID()
+        let idB = UUID()
+        let bytes = TestFixtures.segmentData(index: 0, bytes: 64)
+
+        let descA = TestFixtures.descriptor(captureID: idA, index: 0, data: bytes, isFinal: true)
+        phone.receiveFile(
+            WatchFilePayload(suggestedName: "a0.m4a", data: bytes),
+            envelope: try WatchTransportEnvelope.encode(descA, type: .segmentDescriptor)
+        )
+        let descB = TestFixtures.descriptor(captureID: idB, index: 0, data: bytes, isFinal: true)
+        phone.receiveFile(
+            WatchFilePayload(suggestedName: "b0.m4a", data: bytes),
+            envelope: try WatchTransportEnvelope.encode(descB, type: .segmentDescriptor)
+        )
+        phone.receive(try WatchTransportEnvelope.encode(
+            TestFixtures.manifest(captureID: idA, isFinal: true, expectedSegments: 1),
+            type: .manifest
+        ))
+
+        XCTAssertEqual(legacyPersistCount.value, 0, "persistJob must bypass full-snapshot persist")
+        XCTAssertEqual(persistedJobs.value.map(\.captureID), [idA, idB, idA])
+        XCTAssertEqual(persistedJobs.value.last?.state, .staged)
+    }
+
+    func testPersistJobFailureRollsBackStateWithholdsImportCompleteAndEmitsRetryLater() throws {
+        let hub = MockWatchTransportHub()
+        hub.isConnected = false
+        let shouldPersist = Box<Bool>(false)
+        let stagedCaptureIDs = Box<[UUID]>([])
+        let publishedResults = Box<[WatchResultSummary]>([])
+
+        let phone = WatchImportSession(
+            sink: hub.makePhoneSink(),
+            stageFile: { _, _, _ in true },
+            persistJob: { _ in shouldPersist.value },
+            onResult: { summary in publishedResults.mutate { $0.append(summary) } },
+            onStaged: { id in stagedCaptureIDs.mutate { $0.append(id) } }
+        )
+
+        let captureID = UUID()
+        let bytes = TestFixtures.segmentData(index: 0, bytes: 128)
+        let descriptor = TestFixtures.descriptor(captureID: captureID, index: 0, data: bytes, isFinal: true)
+        let segEnvelope = try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor)
+        let manifestEnvelope = try WatchTransportEnvelope.encode(
+            TestFixtures.manifest(captureID: captureID, isFinal: true, expectedSegments: 1),
+            type: .manifest
+        )
+
+        // 1. Persistence failure on fast-path segment: job rolls back, reply is .rejected(.retryLater).
+        let frame = try WatchFastFileFrame.encode(envelope: segEnvelope, fileData: bytes)
+        let fastFailReply = try XCTUnwrap(phone.handleIncomingFastFileData(frame))
+        let fastFailReceipt = try fastFailReply.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(fastFailReceipt.subject, .segment(captureID: captureID, index: 0))
+        XCTAssertEqual(fastFailReceipt.verdict, .rejected)
+        XCTAssertEqual(fastFailReceipt.reason, .retryLater)
+        XCTAssertNil(phone.snapshot[captureID])
+        XCTAssertTrue(hub.pendingPhoneToWatch.isEmpty)
+
+        // 2. Persistence failure on receiveFile: job rolls back, reliable receipt is .rejected(.retryLater).
+        phone.receiveFile(WatchFilePayload(suggestedName: "seg0.m4a", data: bytes), envelope: segEnvelope)
+        XCTAssertNil(phone.snapshot[captureID])
+        let segRetryReceipt = try XCTUnwrap(hub.pendingPhoneToWatch.compactMap { item -> WatchTransferReceipt? in
+            guard case .envelope(let env) = item, env.type == .receipt else { return nil }
+            return try? env.decode(WatchTransferReceipt.self)
+        }.first)
+        XCTAssertEqual(segRetryReceipt.subject, .segment(captureID: captureID, index: 0))
+        XCTAssertEqual(segRetryReceipt.verdict, .rejected)
+        XCTAssertEqual(segRetryReceipt.reason, .retryLater)
+        hub.dropPendingPhoneToWatch()
+
+        // 3. Allow segment persist to succeed, then fail persistence on final manifest.
+        shouldPersist.mutate { $0 = true }
+        phone.receiveFile(WatchFilePayload(suggestedName: "seg0.m4a", data: bytes), envelope: segEnvelope)
+        XCTAssertEqual(phone.snapshot[captureID]?.verifiedSegments.count, 1)
+        hub.dropPendingPhoneToWatch()
+
+        shouldPersist.mutate { $0 = false }
+        phone.receive(manifestEnvelope)
+
+        // Job stays .receiving (NOT .staged), onStaged NOT fired, NO status/accepted importComplete.
+        XCTAssertEqual(phone.snapshot[captureID]?.state, .receiving)
+        XCTAssertNil(phone.snapshot[captureID]?.manifest)
+        XCTAssertTrue(stagedCaptureIDs.value.isEmpty)
+        let emittedReceipts = hub.pendingPhoneToWatch.compactMap { item -> WatchTransferReceipt? in
+            guard case .envelope(let env) = item, env.type == .receipt else { return nil }
+            return try? env.decode(WatchTransferReceipt.self)
+        }
+        let emittedStatuses = hub.pendingPhoneToWatch.compactMap { item -> WatchCaptureStatusUpdate? in
+            guard case .envelope(let env) = item, env.type == .statusUpdate else { return nil }
+            return try? env.decode(WatchCaptureStatusUpdate.self)
+        }
+        XCTAssertTrue(emittedStatuses.isEmpty)
+        XCTAssertEqual(emittedReceipts.count, 1)
+        XCTAssertEqual(emittedReceipts.first?.subject, .importComplete(captureID: captureID))
+        XCTAssertEqual(emittedReceipts.first?.verdict, .rejected)
+        XCTAssertEqual(emittedReceipts.first?.reason, .retryLater)
+        hub.dropPendingPhoneToWatch()
+
+        // 4. Once persistence recovers, retrying manifest stages cleanly and emits accepted .importComplete.
+        shouldPersist.mutate { $0 = true }
+        phone.receive(manifestEnvelope)
+        XCTAssertEqual(phone.snapshot[captureID]?.state, .staged)
+        XCTAssertEqual(stagedCaptureIDs.value, [captureID])
+        let acceptedImport = hub.pendingPhoneToWatch.compactMap { item -> WatchTransferReceipt? in
+            guard case .envelope(let env) = item, env.type == .receipt else { return nil }
+            return try? env.decode(WatchTransferReceipt.self)
+        }.first
+        XCTAssertEqual(acceptedImport?.subject, .importComplete(captureID: captureID))
+        XCTAssertEqual(acceptedImport?.verdict, .accepted)
+        hub.dropPendingPhoneToWatch()
+
+        // 5. Persistence failure on finishTranscription rolls back and withholds result publication.
+        phone.markTranscriptionQueued(captureID: captureID)
+        phone.markTranscriptionStarted(captureID: captureID)
+        hub.dropPendingPhoneToWatch()
+        shouldPersist.mutate { $0 = false }
+        phone.finishTranscription(TestFixtures.summary(captureID: captureID))
+        XCTAssertEqual(phone.snapshot[captureID]?.state, .transcribing)
+        XCTAssertTrue(publishedResults.value.isEmpty)
+        XCTAssertTrue(hub.pendingPhoneToWatch.isEmpty)
+    }
 }
