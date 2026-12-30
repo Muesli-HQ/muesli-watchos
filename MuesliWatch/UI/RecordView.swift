@@ -86,6 +86,8 @@ struct RecordView: View {
     private var recordButton: some View {
         let isRecording = coordinator.activeRecording != nil
         let isDisabled = !isRecording && !canStartCurrentSelection
+        let fillTint = buttonFillColor(isRecording: isRecording, isDisabled: isDisabled)
+        let glyphColor = primaryGlyphColor(isRecording: isRecording, isDisabled: isDisabled)
 
         return Button {
             if let active = coordinator.activeRecording {
@@ -103,21 +105,19 @@ struct RecordView: View {
                     .fill(ringColor(isRecording: isRecording, isDisabled: isDisabled))
                     .frame(width: 72, height: 72)
 
-                Circle()
-                    .fill(buttonFillColor(isRecording: isRecording, isDisabled: isDisabled))
-                    .frame(width: 60, height: 60)
-                    .shadow(color: .black.opacity(0.28), radius: 6, x: 0, y: 3)
-
-                if coordinator.isStartingRemoteCapture {
-                    ProgressView()
-                        .tint(MuesliWatchTheme.textPrimary)
-                } else {
-                    Image(systemName: primaryButtonIcon(isRecording: isRecording))
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(
-                            isDisabled ? MuesliWatchTheme.textTertiary : MuesliWatchTheme.textPrimary
-                        )
+                Group {
+                    if coordinator.isStartingRemoteCapture {
+                        ProgressView()
+                            .tint(glyphColor)
+                    } else {
+                        Image(systemName: primaryButtonIcon(isRecording: isRecording))
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(glyphColor)
+                    }
                 }
+                .frame(width: 60, height: 60)
+                .muesliWatchProminentGlass(Circle(), tint: fillTint)
+                .shadow(color: .black.opacity(0.28), radius: 6, x: 0, y: 3)
             }
         }
         .buttonStyle(.plain)
@@ -128,7 +128,7 @@ struct RecordView: View {
 
     private func ringColor(isRecording: Bool, isDisabled: Bool) -> Color {
         if isRecording {
-            return MuesliWatchTheme.destructive.opacity(0.22)
+            return MuesliWatchTheme.recordingStop.opacity(0.28)
         }
         if isDisabled {
             return MuesliWatchTheme.surfacePrimary.opacity(0.35)
@@ -138,12 +138,22 @@ struct RecordView: View {
 
     private func buttonFillColor(isRecording: Bool, isDisabled: Bool) -> Color {
         if isRecording {
-            return MuesliWatchTheme.destructive
+            return MuesliWatchTheme.recordingStop
         }
         if isDisabled {
             return MuesliWatchTheme.surfacePrimary
         }
         return MuesliWatchTheme.brandBlue
+    }
+
+    private func primaryGlyphColor(isRecording: Bool, isDisabled: Bool) -> Color {
+        if isRecording {
+            return MuesliWatchTheme.textPrimary
+        }
+        if isDisabled {
+            return MuesliWatchTheme.textTertiary
+        }
+        return MuesliWatchTheme.onAccent
     }
 
     private func primaryButtonIcon(isRecording: Bool) -> String {
@@ -179,7 +189,7 @@ struct RecordView: View {
             kind = target
         } label: {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
+                .font(MuesliWatchTheme.pill())
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity)
@@ -193,14 +203,14 @@ struct RecordView: View {
                         .fill(
                             isSelected
                                 ? MuesliWatchTheme.brandBlue.opacity(0.24)
-                                : MuesliWatchTheme.surfacePrimary.opacity(0.65)
+                                : MuesliWatchTheme.backgroundRaised
                         )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(
                             isSelected ? MuesliWatchTheme.brandBlue : MuesliWatchTheme.surfaceBorder,
-                            lineWidth: 1
+                            lineWidth: isSelected ? 1 : 0.5
                         )
                 )
         }
@@ -223,7 +233,7 @@ struct RecordView: View {
             }
 
             Text(coordinator.remoteMicrophoneStatusDescription)
-                .font(.system(size: 11, weight: .medium))
+                .font(MuesliWatchTheme.statusLine())
                 .foregroundStyle(
                     coordinator.canOfferRemoteMicrophone
                         ? MuesliWatchTheme.syncGreen
@@ -249,7 +259,7 @@ struct RecordView: View {
                 Image(systemName: icon)
                     .font(.system(size: 10, weight: .semibold))
                 Text(source.title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(MuesliWatchTheme.pill())
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
@@ -266,14 +276,14 @@ struct RecordView: View {
                     .fill(
                         isSelected
                             ? MuesliWatchTheme.brandBlue.opacity(0.24)
-                            : MuesliWatchTheme.surfacePrimary.opacity(0.65)
+                            : MuesliWatchTheme.backgroundRaised
                     )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(
                         isSelected ? MuesliWatchTheme.brandBlue : MuesliWatchTheme.surfaceBorder,
-                        lineWidth: 1
+                        lineWidth: isSelected ? 1 : 0.5
                     )
             )
         }
@@ -289,7 +299,7 @@ struct RecordView: View {
         VStack(spacing: 4) {
             TimelineView(.periodic(from: active.startedAt, by: 1)) { context in
                 Text(elapsedString(from: active.startedAt, to: context.date))
-                    .font(.system(.title3, design: .rounded, weight: .semibold))
+                    .font(MuesliWatchTheme.timer())
                     .foregroundStyle(MuesliWatchTheme.brandBlue)
                     .monospacedDigit()
             }
@@ -298,7 +308,7 @@ struct RecordView: View {
                 Image(systemName: active.isRemoteIPhone ? "iphone" : "applewatch")
                     .font(.system(size: 10, weight: .semibold))
                 Text(activeDeviceAndKindLabel(for: active))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(MuesliWatchTheme.pill())
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
@@ -306,7 +316,7 @@ struct RecordView: View {
 
             if let hint = activeStatusHint(for: active) {
                 Text(hint)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(MuesliWatchTheme.statusLine())
                     .foregroundStyle(
                         coordinator.isRecordingInterrupted
                             ? MuesliWatchTheme.destructive
@@ -325,7 +335,7 @@ struct RecordView: View {
                     }
                 } label: {
                     Text("Cancel")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(MuesliWatchTheme.pill())
                 }
                 .buttonStyle(.bordered)
                 .tint(MuesliWatchTheme.destructive)
@@ -369,7 +379,7 @@ struct RecordView: View {
         VStack(spacing: 6) {
             if coordinator.isStartingRemoteCapture {
                 Text("Starting on iPhone…")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(MuesliWatchTheme.statusLine())
                     .foregroundStyle(MuesliWatchTheme.brandBlue)
                     .lineLimit(1)
             }
@@ -377,7 +387,7 @@ struct RecordView: View {
             if let fallback = coordinator.remoteFallbackBanner {
                 VStack(spacing: 4) {
                     Label(fallback, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(MuesliWatchTheme.statusLine())
                         .foregroundStyle(MuesliWatchTheme.textPrimary)
                         .multilineTextAlignment(.center)
                     HStack(spacing: 6) {
@@ -385,14 +395,14 @@ struct RecordView: View {
                             Button("Retry Stop") {
                                 coordinator.stopRemoteCapture()
                             }
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(MuesliWatchTheme.font(size: 11, weight: .semibold, relativeTo: .caption2))
                             .buttonStyle(.bordered)
                             .tint(MuesliWatchTheme.brandBlue)
                         }
                         Button("Dismiss") {
                             coordinator.dismissRemoteFallbackState()
                         }
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(MuesliWatchTheme.font(size: 11, weight: .semibold, relativeTo: .caption2))
                         .buttonStyle(.bordered)
                     }
                 }
@@ -405,7 +415,7 @@ struct RecordView: View {
 
             if let banner = coordinator.statusBanner {
                 Text(banner)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(MuesliWatchTheme.statusLine())
                     .foregroundStyle(MuesliWatchTheme.textSecondary)
                     .multilineTextAlignment(.center)
             }
@@ -415,7 +425,7 @@ struct RecordView: View {
                     "\(coordinator.pendingCount) waiting for iPhone",
                     systemImage: "iphone.radiowaves.left.and.right"
                 )
-                .font(.system(size: 11, weight: .medium))
+                .font(MuesliWatchTheme.statusLine())
                 .foregroundStyle(MuesliWatchTheme.textSecondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -429,14 +439,14 @@ struct RecordView: View {
 
             if coordinator.permissionDenied {
                 Text("Microphone access is off. Enable it in Settings.")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(MuesliWatchTheme.statusLine())
                     .foregroundStyle(MuesliWatchTheme.destructive)
                     .multilineTextAlignment(.center)
             }
 
             ForEach(coordinator.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(MuesliWatchTheme.statusLine())
                     .foregroundStyle(MuesliWatchTheme.textSecondary)
                     .multilineTextAlignment(.center)
             }

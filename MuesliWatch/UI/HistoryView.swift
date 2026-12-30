@@ -19,10 +19,10 @@ struct HistoryView: View {
                             style: .continuous
                         ))
                     Text("No captures yet")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(MuesliWatchTheme.font(size: 13, weight: .semibold, relativeTo: .callout))
                         .foregroundStyle(MuesliWatchTheme.textPrimary)
                     Text("Record a note or meeting")
-                        .font(.system(size: 11, weight: .regular))
+                        .font(MuesliWatchTheme.font(size: 11, relativeTo: .caption2))
                         .foregroundStyle(MuesliWatchTheme.textTertiary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -50,26 +50,26 @@ private struct CaptureRow: View {
         VStack(alignment: .leading, spacing: MuesliWatchTheme.spacing4) {
             HStack(spacing: 4) {
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(MuesliWatchTheme.font(size: 13, weight: .semibold, relativeTo: .callout))
                     .foregroundStyle(MuesliWatchTheme.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 statusChip
             }
             Text(detailLine)
-                .font(.system(size: 11, weight: .regular))
+                .font(MuesliWatchTheme.font(size: 11, relativeTo: .caption2))
                 .foregroundStyle(MuesliWatchTheme.textSecondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             if let preview = transcriptPreview, !preview.isEmpty {
                 Text(preview)
-                    .font(.system(size: 12, weight: .regular))
+                    .font(MuesliWatchTheme.caption())
                     .foregroundStyle(MuesliWatchTheme.textSecondary)
                     .lineLimit(4)
                     .padding(.top, 2)
             } else if record.state == .failed, let reason = record.failureReason, !reason.isEmpty {
                 Text(reason)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(MuesliWatchTheme.statusLine())
                     .foregroundStyle(MuesliWatchTheme.destructive)
                     .lineLimit(2)
             }
@@ -110,7 +110,7 @@ private struct CaptureRow: View {
 
     private var statusChip: some View {
         Text(statusLabel)
-            .font(.system(size: 10, weight: .semibold))
+            .font(MuesliWatchTheme.chip())
             .foregroundStyle(statusTint)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)

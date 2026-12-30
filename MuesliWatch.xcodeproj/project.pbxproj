@@ -8,19 +8,25 @@
 
 /* Begin PBXBuildFile section */
 		03BBDFC39145F3D3D544EEFF /* WatchRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FD3E77D90823FBEE2ED6028 /* WatchRootView.swift */; };
+		0C11A2DC269D05389344B51A /* WatchBrandFontTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2457B2E604D159FF7C0A7E1F /* WatchBrandFontTests.swift */; };
 		16336A8F01DDD13E06A7A7E6 /* RecordView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14B5BDF33AB3CBB05D173A4C /* RecordView.swift */; };
 		1808BA9D40BAA2FC41337520 /* MuesliWatchHarnessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58096FC81384CD01A9799E12 /* MuesliWatchHarnessApp.swift */; };
 		1B1F6585547F92BBF28A59E7 /* WatchHarnessSessionBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09F47BE330B86751FD4D57E1 /* WatchHarnessSessionBridge.swift */; };
 		1F0C1AA66A0203B232AB8897 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 352C3AC8A2D4E99034EA9F97 /* PrivacyInfo.xcprivacy */; };
+		2136727F329CBE147DDF5B0E /* NunitoSans-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 58FCB73650350ECD7978EC53 /* NunitoSans-Bold.ttf */; };
+		2DE2328F5CD137189A96ED8B /* NunitoSans-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 9B71EC9E1656C754015FCACF /* NunitoSans-Medium.ttf */; };
 		3594EA05B71CBB73714C339E /* WatchCaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2849A79B79F1FF2B5B5F8973 /* WatchCaptureCoordinator.swift */; };
 		3BEB3A02BB1FFE9228241E0A /* WatchShared in Frameworks */ = {isa = PBXBuildFile; productRef = F4AA742492F566C18077F7B7 /* WatchShared */; };
 		3E3EA2A4AFEEDC8886F6AFAD /* MuesliWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ED0D354BACDA843467C98A4 /* MuesliWatchApp.swift */; };
 		3E6705C19F57AA8ACD7E8264 /* MuesliWatchTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FBCA936AEE384849B36F0BE /* MuesliWatchTheme.swift */; };
+		4E36B41288DBD091314049BD /* OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 3B194205F33DB05D0FC75BE6 /* OFL.txt */; };
 		5DE095DEBC54F12D3B7C9A73 /* WatchImportCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2AEE4F15E5E55E8EC727FD /* WatchImportCoordinator.swift */; };
 		603600379A96ADACEE2C4DBB /* WatchSegmentedRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D6C7FB76D744D63EDBCE5C5 /* WatchSegmentedRecorderTests.swift */; };
 		62E5CD245F130EA81AC13EC9 /* WatchCaptureCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4D1080070AE347B73B28D01 /* WatchCaptureCoordinatorTests.swift */; };
+		73CB81E86E23185A6CE688FA /* NunitoSans-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D56BBD99B9C663F2FB33804C /* NunitoSans-Regular.ttf */; };
 		825831B877DABF46B0D7A96D /* WatchShared in Frameworks */ = {isa = PBXBuildFile; productRef = FAEB134D908D8E684B92F6EB /* WatchShared */; };
 		91B696D2AF1B71E0D70C8BBE /* WatchShared in Frameworks */ = {isa = PBXBuildFile; productRef = 8227BE9A5E8A878F63CD904A /* WatchShared */; };
+		97B5B1F242F86684D3F0CF0B /* NunitoSans-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 14CB59F0F526FE9D9615C5E7 /* NunitoSans-SemiBold.ttf */; };
 		9C6DB7A3472A7729E3294BE3 /* WatchSegmentedRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10F8437F21EC692191B2F994 /* WatchSegmentedRecorder.swift */; };
 		A18A6A71723C6970913CDA69 /* HarnessRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 320D4A999E6EC27C31C15215 /* HarnessRootView.swift */; };
 		A94673FAE3F6C55AD287E2BC /* WatchSessionBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6960DA27EB4DE3383CE31369 /* WatchSessionBridge.swift */; };
@@ -72,26 +78,32 @@
 		0E35099E5C0ABE789785D7C9 /* WatchCaptureStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureStoreTests.swift; sourceTree = "<group>"; };
 		10F8437F21EC692191B2F994 /* WatchSegmentedRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSegmentedRecorder.swift; sourceTree = "<group>"; };
 		14B5BDF33AB3CBB05D173A4C /* RecordView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordView.swift; sourceTree = "<group>"; };
+		14CB59F0F526FE9D9615C5E7 /* NunitoSans-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "NunitoSans-SemiBold.ttf"; sourceTree = "<group>"; };
 		1E494DCD0026483291B9E88E /* WatchShared */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WatchShared; path = Packages/WatchShared; sourceTree = SOURCE_ROOT; };
 		1EC2A370075406B2D15F1697 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		2457B2E604D159FF7C0A7E1F /* WatchBrandFontTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBrandFontTests.swift; sourceTree = "<group>"; };
 		2849A79B79F1FF2B5B5F8973 /* WatchCaptureCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureCoordinator.swift; sourceTree = "<group>"; };
 		320D4A999E6EC27C31C15215 /* HarnessRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessRootView.swift; sourceTree = "<group>"; };
 		352C3AC8A2D4E99034EA9F97 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		364A6ECDA85E8D25951D2184 /* WatchCaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureStore.swift; sourceTree = "<group>"; };
+		3B194205F33DB05D0FC75BE6 /* OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = OFL.txt; sourceTree = "<group>"; };
 		3BB9250CA4EBE18C48407D11 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		3D6C7FB76D744D63EDBCE5C5 /* WatchSegmentedRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSegmentedRecorderTests.swift; sourceTree = "<group>"; };
 		3ED0D354BACDA843467C98A4 /* MuesliWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuesliWatchApp.swift; sourceTree = "<group>"; };
 		58096FC81384CD01A9799E12 /* MuesliWatchHarnessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuesliWatchHarnessApp.swift; sourceTree = "<group>"; };
+		58FCB73650350ECD7978EC53 /* NunitoSans-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "NunitoSans-Bold.ttf"; sourceTree = "<group>"; };
 		6960DA27EB4DE3383CE31369 /* WatchSessionBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSessionBridge.swift; sourceTree = "<group>"; };
 		7245570E880875FCD878D4D6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		7FBCA936AEE384849B36F0BE /* MuesliWatchTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuesliWatchTheme.swift; sourceTree = "<group>"; };
 		8FD3E77D90823FBEE2ED6028 /* WatchRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRootView.swift; sourceTree = "<group>"; };
 		929FC89C27679041EE216DE3 /* MuesliWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MuesliWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9B71EC9E1656C754015FCACF /* NunitoSans-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "NunitoSans-Medium.ttf"; sourceTree = "<group>"; };
 		AB3FC141F8884073C5858CF1 /* MuesliWatchHarness.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MuesliWatchHarness.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B4D1080070AE347B73B28D01 /* WatchCaptureCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureCoordinatorTests.swift; sourceTree = "<group>"; };
 		B96A0DD21ED32CB150E47C4A /* FakeTranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeTranscriptionService.swift; sourceTree = "<group>"; };
 		CB2AEE4F15E5E55E8EC727FD /* WatchImportCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchImportCoordinator.swift; sourceTree = "<group>"; };
 		D48AEECFB0FCCCAD56D8E97E /* WatchImportStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchImportStore.swift; sourceTree = "<group>"; };
+		D56BBD99B9C663F2FB33804C /* NunitoSans-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "NunitoSans-Regular.ttf"; sourceTree = "<group>"; };
 		E27D8D66A27FA40D7ADA6DED /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		F1BA20926E5F8B0203E628E2 /* MuesliWatchTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MuesliWatchTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F81BC08305149E65DF9718D0 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
@@ -125,6 +137,18 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		038060C36295C9E47DD84764 /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				58FCB73650350ECD7978EC53 /* NunitoSans-Bold.ttf */,
+				9B71EC9E1656C754015FCACF /* NunitoSans-Medium.ttf */,
+				D56BBD99B9C663F2FB33804C /* NunitoSans-Regular.ttf */,
+				14CB59F0F526FE9D9615C5E7 /* NunitoSans-SemiBold.ttf */,
+				3B194205F33DB05D0FC75BE6 /* OFL.txt */,
+			);
+			path = Fonts;
+			sourceTree = "<group>";
+		};
 		15CBE6DA2F84BF84C17ED5A5 /* Theme */ = {
 			isa = PBXGroup;
 			children = (
@@ -176,6 +200,7 @@
 			children = (
 				AB1BF2FC30F6508B24400FFB /* Capture */,
 				B7ADA1C4C4A470ECA2541E5C /* Connectivity */,
+				038060C36295C9E47DD84764 /* Fonts */,
 				15CBE6DA2F84BF84C17ED5A5 /* Theme */,
 				A6CA59D0153457F75274E6E4 /* UI */,
 				7245570E880875FCD878D4D6 /* Assets.xcassets */,
@@ -240,6 +265,7 @@
 		EB29D44BF8A22D33EB4440CB /* MuesliWatchTests */ = {
 			isa = PBXGroup;
 			children = (
+				2457B2E604D159FF7C0A7E1F /* WatchBrandFontTests.swift */,
 				B4D1080070AE347B73B28D01 /* WatchCaptureCoordinatorTests.swift */,
 				0E35099E5C0ABE789785D7C9 /* WatchCaptureStoreTests.swift */,
 				3D6C7FB76D744D63EDBCE5C5 /* WatchSegmentedRecorderTests.swift */,
@@ -375,6 +401,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				F0045DA0327BB14D896A427C /* Assets.xcassets in Resources */,
+				2136727F329CBE147DDF5B0E /* NunitoSans-Bold.ttf in Resources */,
+				2DE2328F5CD137189A96ED8B /* NunitoSans-Medium.ttf in Resources */,
+				73CB81E86E23185A6CE688FA /* NunitoSans-Regular.ttf in Resources */,
+				97B5B1F242F86684D3F0CF0B /* NunitoSans-SemiBold.ttf in Resources */,
+				4E36B41288DBD091314049BD /* OFL.txt in Resources */,
 				1F0C1AA66A0203B232AB8897 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -399,6 +430,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0C11A2DC269D05389344B51A /* WatchBrandFontTests.swift in Sources */,
 				62E5CD245F130EA81AC13EC9 /* WatchCaptureCoordinatorTests.swift in Sources */,
 				EFA620825F40B348AAA4FFCC /* WatchCaptureStoreTests.swift in Sources */,
 				603600379A96ADACEE2C4DBB /* WatchSegmentedRecorderTests.swift in Sources */,
