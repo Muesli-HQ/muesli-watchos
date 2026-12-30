@@ -5,7 +5,8 @@ import WatchShared
 /// Injectable audio-engine seam so `WatchSegmentedRecorder` uses real
 /// `AVAudioEngine` + `AVAudioSession` in production while unit tests can drive
 /// deterministic synthetic PCM buffers and interruption/route-change events
-/// through the exact same AAC `.m4a` encoding, rotation, and hashing pipeline.
+/// through the exact same AAC `.m4a` encoding, rotation, metering, and hashing
+/// pipeline.
 protocol WatchAudioCaptureBackend: AnyObject, Sendable {
     var isRunning: Bool { get }
 
@@ -45,6 +46,46 @@ enum WatchRecorderError: LocalizedError {
         case .converterCreationFailed:
             "Unable to create audio format converter for AAC segment output."
         }
+    }
+}
+
+/// Smooth attack/decay + ~15 Hz throttle for real-time Watch waveform levels.
+struct WatchAudioLevelMeter: Sendable {
+    static let minimumEmitInterval: TimeInterval = 1.0 / 15.0
+    static let speechThreshold: Double = 0.08
+
+    private(set) var smoothedLevel: Double = 0
+    private(set) var peakLevel: Double = 0
+    private var lastEmitTime: TimeInterval = -.greatestFiniteMagnitude
+
+    var hasDetectedSpeech: Bool {
+        peakLevel >= Self.speechThreshold
+    }
+
+    mutating func reset() {
+        smoothedLevel = 0
+        peakLevel = 0
+        lastEmitTime = -.greatestFiniteMagnitude
+    }
+
+    /// Updates smoothed attack/decay level and returns a value to publish if
+    /// the throttle interval has elapsed (or this is the initial sample).
+    mutating func ingest(rawLevel: Double, at now: TimeInterval) -> Double? {
+        let clamped = min(1.0, max(0.0, rawLevel.isFinite ? rawLevel : 0.0))
+        if clamped > peakLevel {
+            peakLevel = clamped
+        }
+        let coefficient = clamped > smoothedLevel ? 0.65 : 0.28
+        smoothedLevel = smoothedLevel + (clamped - smoothedLevel) * coefficient
+        if smoothedLevel < 0.005 {
+            smoothedLevel = 0
+        }
+
+        if now - lastEmitTime >= Self.minimumEmitInterval {
+            lastEmitTime = now
+            return smoothedLevel
+        }
+        return nil
     }
 }
 
@@ -167,6 +208,9 @@ final class LiveAVAudioEngineBackend: WatchAudioCaptureBackend, @unchecked Senda
 ///   and handed off while the next segment opens immediately on the write queue
 ///   — audio I/O never stops and `AVAudioSession` never deactivates while the
 ///   wrist is down.
+/// - Real-time metering: computes normalized RMS audio levels (`0.0...1.0`,
+///   perceptual `-50 dB ... -6 dB` mapping) inside the audio tap with zero
+///   heap allocations, throttled at ~15 Hz to drive `MuesliWatchWaveformView`.
 /// - Interruption recovery: observes `AVAudioSession` interruption, route
 ///   change, and media-services-reset notifications so calls/Siri seal the
 ///   in-progress segment durably with zero audio loss and resume into the next
@@ -176,6 +220,13 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
     static let requestedBitRate = 32_000
     static let requestedChannels = 1
     static let defaultTapBufferSize: AVAudioFrameCount = 4096
+
+    struct CaptureMetrics: Equatable, Sendable {
+        let segmentCount: Int
+        let capturedDuration: TimeInterval
+        let peakAudioLevel: Double
+        let hasDetectedSpeech: Bool
+    }
 
     private struct ActiveSegment {
         let index: Int
@@ -198,8 +249,12 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
         label: "com.phequals7.muesli.watch.recorder.write",
         qos: .userInitiated
     )
+    private let meterLock = NSLock()
+    private var levelMeter = WatchAudioLevelMeter()
+
     private let store: WatchCaptureStore
     private let segmentDuration: TimeInterval
+    private let minimumDuration: TimeInterval
     private let backend: any WatchAudioCaptureBackend
     private let observeSessionNotifications: Bool
 
@@ -222,15 +277,21 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
     var onError: (@Sendable (String) -> Void)?
     /// Fired when an audio session interruption begins (`true`) or resumes (`false`).
     var onInterruptionChanged: (@Sendable (Bool) -> Void)?
+    /// Fired at ~15 Hz with smoothed normalized mic energy (`0.0...1.0`).
+    var onAudioLevel: (@Sendable (Double) -> Void)?
+    /// Optional 16 kHz mono Float32 PCM stream for on-Watch ASR (e.g. TinyASR).
+    var onPCM16kSamples: (@Sendable ([Float]) -> Void)?
 
     init(
         store: WatchCaptureStore,
         segmentDuration: TimeInterval = 300,
+        minimumDuration: TimeInterval = 0,
         backend: any WatchAudioCaptureBackend = LiveAVAudioEngineBackend(),
         observeSessionNotifications: Bool = true
     ) {
         self.store = store
         self.segmentDuration = max(0.05, segmentDuration)
+        self.minimumDuration = max(0, minimumDuration)
         self.backend = backend
         self.observeSessionNotifications = observeSessionNotifications
     }
@@ -252,6 +313,22 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
         writeQueue.sync { totalDurationWritten }
     }
 
+    var capturedDuration: TimeInterval {
+        writeQueue.sync { totalDurationWritten }
+    }
+
+    var peakAudioLevel: Double {
+        meterLock.lock()
+        defer { meterLock.unlock() }
+        return levelMeter.peakLevel
+    }
+
+    var hasDetectedSpeech: Bool {
+        meterLock.lock()
+        defer { meterLock.unlock() }
+        return levelMeter.hasDetectedSpeech
+    }
+
     /// Starts continuous recording at segment 0 for `captureID`. Must be
     /// called in the foreground after microphone permission is granted.
     func start(captureID: UUID) throws {
@@ -266,6 +343,10 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
             self.converter = nil
             self.converterInputFormat = nil
             self.converterOutputFormat = nil
+
+            meterLock.lock()
+            levelMeter.reset()
+            meterLock.unlock()
 
             do {
                 self.activeSegment = try openSegmentLocked(captureID: captureID, index: 0)
@@ -286,15 +367,17 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
         }
     }
 
-    /// Stops recording, drains any already-queued tap buffers into the active
-    /// segment, finalizes it durably as the final segment, and deactivates the
-    /// audio session.
-    ///
-    /// Returns the exact count of finalized segments produced for this capture
-    /// (`0` if unstarted or zero audio frames were captured, `1` for a single
-    /// segment, `N` for `N` rotated segments).
+    /// Stops recording and returns the exact count of finalized segments.
     @discardableResult
     func stop() -> Int {
+        stopWithMetrics().segmentCount
+    }
+
+    /// Stops recording, drains any already-queued tap buffers into the active
+    /// segment, finalizes it durably as the final segment (unless discarded as
+    /// shorter than `minimumDuration`), and deactivates the audio session.
+    @discardableResult
+    func stopWithMetrics() -> CaptureMetrics {
         // Phase 1: stop the audio tap so no further buffers can enqueue.
         let shouldFinalize: Bool = writeQueue.sync {
             guard captureID != nil, !isStopping else { return false }
@@ -303,17 +386,92 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
             backend.stopAndDeactivate()
             return true
         }
-        guard shouldFinalize else { return 0 }
+        guard shouldFinalize else {
+            return CaptureMetrics(
+                segmentCount: 0,
+                capturedDuration: 0,
+                peakAudioLevel: 0,
+                hasDetectedSpeech: false
+            )
+        }
 
         // Phase 2: drain any tap buffers that were already queued onto
         // `writeQueue` right before the tap stopped, then seal the active
-        // segment and return the exact finalized segment count.
+        // segment and return exact metrics.
         return writeQueue.sync {
-            finalizeActiveSegmentLocked(isFinal: true)
+            let duration = totalDurationWritten
+            let isBelowMinimumDuration =
+                finalizedSegmentCount == 0 && minimumDuration > 0 && duration < minimumDuration
+            if isBelowMinimumDuration {
+                closeAndDiscardActiveSegmentLocked()
+            } else {
+                finalizeActiveSegmentLocked(isFinal: true)
+            }
             let totalSegments = finalizedSegmentCount
+            meterLock.lock()
+            let peak = levelMeter.peakLevel
+            let detectedSpeech = levelMeter.hasDetectedSpeech
+            meterLock.unlock()
+
             resetStateLocked()
-            return totalSegments
+            return CaptureMetrics(
+                segmentCount: totalSegments,
+                capturedDuration: duration,
+                peakAudioLevel: peak,
+                hasDetectedSpeech: detectedSpeech
+            )
         }
+    }
+
+    // MARK: - RMS Audio Level Mapping (zero allocations)
+
+    /// Computes normalized RMS energy (`0.0...1.0`) from an `AVAudioPCMBuffer`
+    /// with zero heap allocations, mapped across `-50 dB ... -6 dB`.
+    static func normalizedLevel(from buffer: AVAudioPCMBuffer) -> Double {
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return 0 }
+
+        let stride = buffer.format.isInterleaved ? max(1, Int(buffer.format.channelCount)) : 1
+        var sumSquares = 0.0
+
+        if let channel = buffer.floatChannelData?[0] {
+            var idx = 0
+            for _ in 0..<frameCount {
+                let sample = Double(channel[idx])
+                sumSquares += sample * sample
+                idx += stride
+            }
+        } else if let channel = buffer.int16ChannelData?[0] {
+            let invScale = 1.0 / Double(Int16.max)
+            var idx = 0
+            for _ in 0..<frameCount {
+                let sample = Double(channel[idx]) * invScale
+                sumSquares += sample * sample
+                idx += stride
+            }
+        } else if let channel = buffer.int32ChannelData?[0] {
+            let invScale = 1.0 / Double(Int32.max)
+            var idx = 0
+            for _ in 0..<frameCount {
+                let sample = Double(channel[idx]) * invScale
+                sumSquares += sample * sample
+                idx += stride
+            }
+        } else {
+            return 0
+        }
+
+        let rms = sqrt(sumSquares / Double(frameCount))
+        return normalizedLevel(fromRMS: rms)
+    }
+
+    static func normalizedLevel(fromRMS rms: Double) -> Double {
+        guard rms.isFinite, rms > 0 else { return 0 }
+        let db = 20.0 * log10(max(rms, 1e-6))
+        let minDB = -50.0
+        let maxDB = -6.0
+        let linear = (db - minDB) / (maxDB - minDB)
+        return min(1.0, max(0.0, linear))
     }
 
     // MARK: - Audio Session Notifications (also callable directly by unit tests)
@@ -429,11 +587,23 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
 
     private func makeTapHandler() -> @Sendable (AVAudioPCMBuffer) -> Void {
         { [weak self] buffer in
+            guard let self else { return }
+            // Compute RMS mic level right on the tap thread with zero heap
+            // allocations and throttle emissions to ~15 Hz.
+            let rawLevel = Self.normalizedLevel(from: buffer)
+            let now = CFAbsoluteTimeGetCurrent()
+            self.meterLock.lock()
+            let emitted = self.levelMeter.ingest(rawLevel: rawLevel, at: now)
+            self.meterLock.unlock()
+            if let emitted {
+                self.onAudioLevel?(emitted)
+            }
+
             // Copy immediately on the audio tap thread because AVAudioEngine
             // reuses the underlying buffer once this callback returns.
             guard let copy = Self.copyBuffer(buffer) else { return }
             let boxed = UncheckedPCMBuffer(buffer: copy)
-            self?.writeQueue.async { [weak self] in
+            self.writeQueue.async { [weak self] in
                 self?.processBufferLocked(boxed.buffer)
             }
         }
@@ -486,6 +656,7 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
         let targetFormat = file.processingFormat
         if buffer.format.isEqual(targetFormat) {
             try file.write(from: buffer)
+            forwardPCM16kIfNeeded(buffer)
             return AVAudioFramePosition(buffer.frameLength)
         }
 
@@ -533,7 +704,17 @@ final class WatchSegmentedRecorder: @unchecked Sendable {
         }
         guard outputBuffer.frameLength > 0 else { return 0 }
         try file.write(from: outputBuffer)
+        forwardPCM16kIfNeeded(outputBuffer)
         return AVAudioFramePosition(outputBuffer.frameLength)
+    }
+
+    private func forwardPCM16kIfNeeded(_ buffer: AVAudioPCMBuffer) {
+        guard let onPCM16kSamples,
+              let channel = buffer.floatChannelData?[0],
+              buffer.frameLength > 0
+        else { return }
+        let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        onPCM16kSamples(samples)
     }
 
     // MARK: - Segment File Management (writeQueue-confined)

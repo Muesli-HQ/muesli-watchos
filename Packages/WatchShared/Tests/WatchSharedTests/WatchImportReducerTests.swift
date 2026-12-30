@@ -364,4 +364,90 @@ final class WatchImportReducerTests: XCTestCase {
             return status.phase == .transcribing
         })
     }
+
+    func testTextOnlyOnWatchTranscriptStagesImmediatelyWithoutSegments() {
+        var job = makeJob()
+        let manifest = WatchCaptureManifest(
+            captureID: job.captureID,
+            kind: .quickDictation,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_006),
+            durationSeconds: 6,
+            source: .watch,
+            expectedFinalSegmentCount: 0,
+            isFinal: true,
+            onWatchTranscript: "Schedule dentist appointment",
+            onWatchEngineIdentifier: "tinyasr-watch"
+        )
+
+        let effects = WatchImportReducer.reduce(&job, .manifestReceived(manifest))
+        XCTAssertEqual(job.state, .staged)
+        XCTAssertTrue(job.isTextOnlyOnWatchCapture)
+        XCTAssertTrue(job.allExpectedSegmentsVerified)
+        XCTAssertTrue(effects.contains { effect in
+            guard case .sendReceipt(let receipt) = effect else { return false }
+            if case .importComplete(let id) = receipt.subject {
+                return id == job.captureID && receipt.verdict == .accepted && receipt.reason == .verified
+            }
+            return false
+        })
+    }
+
+    func testZeroExpectedSegmentManifestWithWhitespaceTranscriptStillNeverStages() {
+        var job = makeJob()
+        let manifest = WatchCaptureManifest(
+            captureID: job.captureID,
+            kind: .quickDictation,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_002),
+            durationSeconds: 2,
+            source: .watch,
+            expectedFinalSegmentCount: 0,
+            isFinal: true,
+            onWatchTranscript: "   \n  "
+        )
+
+        let effects = WatchImportReducer.reduce(&job, .manifestReceived(manifest))
+        XCTAssertEqual(job.state, .receiving)
+        XCTAssertFalse(job.isTextOnlyOnWatchCapture)
+        XCTAssertFalse(job.allExpectedSegmentsVerified)
+        XCTAssertFalse(effects.contains { effect in
+            if case .sendReceipt(let receipt) = effect, case .importComplete = receipt.subject {
+                return true
+            }
+            return false
+        })
+    }
+
+    func testHybridAudioAndOnWatchTranscriptStillWaitsForAllSegmentsBeforeStaging() {
+        var job = makeJob()
+        let manifest = WatchCaptureManifest(
+            captureID: job.captureID,
+            kind: .quickDictation,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_012),
+            durationSeconds: 12,
+            source: .watch,
+            expectedFinalSegmentCount: 1,
+            isFinal: true,
+            onWatchTranscript: "Preliminary on-watch text",
+            onWatchEngineIdentifier: "tinyasr-watch"
+        )
+
+        _ = WatchImportReducer.reduce(&job, .manifestReceived(manifest))
+        XCTAssertEqual(job.state, .receiving)
+        XCTAssertFalse(job.allExpectedSegmentsVerified)
+        XCTAssertEqual(job.missingSegmentIndices, [0])
+
+        let stageEffects = stageAllSegments(&job, count: 1)
+        XCTAssertEqual(job.state, .staged)
+        XCTAssertTrue(job.allExpectedSegmentsVerified)
+        XCTAssertTrue(stageEffects.contains { effect in
+            guard case .sendReceipt(let receipt) = effect else { return false }
+            if case .importComplete(let id) = receipt.subject {
+                return id == job.captureID && receipt.verdict == .accepted
+            }
+            return false
+        })
+    }
 }

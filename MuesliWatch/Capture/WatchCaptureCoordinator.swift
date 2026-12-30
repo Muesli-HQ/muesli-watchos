@@ -1,12 +1,14 @@
 import AVFoundation
+import Combine
 import Foundation
 import SwiftUI
 import WatchKit
 import WatchShared
 
 /// Owns the Watch capture lifecycle end to end: permission, segmented
-/// Watch-mic recording, optional remote iPhone-mic control, durable
-/// persistence, transfer orchestration, relaunch recovery, and truthful UI state.
+/// Watch-mic recording with live waveform levels and optional on-device
+/// transcription, optional remote iPhone-mic control, durable persistence,
+/// transfer orchestration, relaunch recovery, and truthful UI state.
 @MainActor
 final class WatchCaptureCoordinator: ObservableObject {
     enum CaptureMicrophoneSource: String, CaseIterable, Identifiable {
@@ -41,17 +43,33 @@ final class WatchCaptureCoordinator: ObservableObject {
     @Published private(set) var isStartingRemoteCapture = false
     @Published private(set) var isRemoteStopQueued = false
     @Published private(set) var isRecordingInterrupted = false
+    @Published private(set) var waveformLevels: [Double] = Array(
+        repeating: 0,
+        count: MuesliWatchWaveformView.defaultBarCount
+    )
+    @Published private(set) var liveOnWatchTranscript: String = ""
+    @Published private(set) var isOnWatchTranscriberReady = false
     @Published private(set) var warnings: [String] = []
     @Published private(set) var permissionDenied = false
     @Published private(set) var statusBanner: String?
     @Published private(set) var remoteFallbackBanner: String?
 
     let store: WatchCaptureStore
+    let tinyASRModelStore: WatchTinyASRModelStore
     private let bridge: WatchSessionBridge
     private let transferSession: WatchTransferSession
+    private let onDeviceTranscriber: any WatchOnDeviceTranscribing
+    private let defaultTinyASRTranscriber: WatchTinyASRTranscriber?
+    private let recorderFactory: @Sendable (WatchCaptureStore) -> WatchSegmentedRecorder
     private var recorder: WatchSegmentedRecorder?
     private var pendingRemoteStartCaptureID: UUID?
+    private var transientBannerTask: Task<Void, Never>?
+    private var modelStoreCancellable: AnyCancellable?
     private var hasReconciledAfterActivation = false
+
+    /// Minimum captured audio duration before a Watch recording is accepted as
+    /// a real capture; shorter taps are discarded with an auto-dismissing hint.
+    nonisolated static let minimumCaptureDuration: TimeInterval = 0.35
 
     /// Warn-only thresholds: recording never stops silently, even past the
     /// two-hour qualification envelope.
@@ -60,10 +78,30 @@ final class WatchCaptureCoordinator: ObservableObject {
 
     init(
         store: WatchCaptureStore = WatchCaptureStore(),
-        bridge: WatchSessionBridge = WatchSessionBridge()
+        bridge: WatchSessionBridge = WatchSessionBridge(),
+        tinyASRModelStore: WatchTinyASRModelStore? = nil,
+        onDeviceTranscriber: (any WatchOnDeviceTranscribing)? = nil,
+        recorderFactory: (@Sendable (WatchCaptureStore) -> WatchSegmentedRecorder)? = nil
     ) {
         self.store = store
         self.bridge = bridge
+        let resolvedModelStore = tinyASRModelStore ?? WatchTinyASRModelStore()
+        self.tinyASRModelStore = resolvedModelStore
+        if let onDeviceTranscriber {
+            self.onDeviceTranscriber = onDeviceTranscriber
+            self.defaultTinyASRTranscriber = onDeviceTranscriber as? WatchTinyASRTranscriber
+        } else {
+            let tinyASR = WatchTinyASRTranscriber(modelStore: resolvedModelStore)
+            self.onDeviceTranscriber = tinyASR
+            self.defaultTinyASRTranscriber = tinyASR
+        }
+        self.isOnWatchTranscriberReady = self.onDeviceTranscriber.isAvailable
+        self.recorderFactory = recorderFactory ?? { store in
+            WatchSegmentedRecorder(
+                store: store,
+                minimumDuration: Self.minimumCaptureDuration
+            )
+        }
 
         // Indirection so the session's @Sendable handlers can reach this
         // coordinator only after every stored property is initialized.
@@ -120,8 +158,23 @@ final class WatchCaptureCoordinator: ObservableObject {
         }
         bridge.activate()
 
+        modelStoreCancellable = resolvedModelStore.$state.sink { [weak self] _ in
+            guard let self else { return }
+            self.isOnWatchTranscriberReady = self.onDeviceTranscriber.isAvailable
+        }
+
         refreshRecords()
         updateWarnings()
+
+        #if DEBUG
+        applyDebugPreviewLaunchArgumentsIfPresent()
+        #endif
+    }
+
+    func removeOnWatchModel() {
+        defaultTinyASRTranscriber?.unloadModelImmediately()
+        tinyASRModelStore.removeModel()
+        isOnWatchTranscriberReady = onDeviceTranscriber.isAvailable
     }
 
     // MARK: - Background Delivery & Relaunch
@@ -207,8 +260,9 @@ final class WatchCaptureCoordinator: ObservableObject {
         microphone: CaptureMicrophoneSource = .watch
     ) {
         guard activeRecording == nil, !isStartingRemoteCapture else { return }
-        statusBanner = nil
+        clearStatusBanner()
         remoteFallbackBanner = nil
+        liveOnWatchTranscript = ""
 
         switch microphone {
         case .watch:
@@ -244,13 +298,13 @@ final class WatchCaptureCoordinator: ObservableObject {
 
     func stopRemoteCapture() {
         guard let active = activeRecording, active.isRemoteIPhone else { return }
-        statusBanner = nil
+        clearStatusBanner()
         _ = transferSession.stopRemoteCapture(captureID: active.captureID, immediate: true)
     }
 
     func cancelRemoteCapture() {
         guard let active = activeRecording, active.isRemoteIPhone else { return }
-        statusBanner = nil
+        clearStatusBanner()
         _ = transferSession.cancelRemoteCapture(captureID: active.captureID, immediate: true)
     }
 
@@ -264,18 +318,49 @@ final class WatchCaptureCoordinator: ObservableObject {
         }
     }
 
+    func dismissLiveTranscript() {
+        guard activeRecording == nil else { return }
+        liveOnWatchTranscript = ""
+    }
+
     // MARK: - Local Watch Microphone Recording
 
-    private func beginWatchRecording(kind: WatchCaptureKind) {
+    /// Internal seam so unit tests can start a Watch recording directly
+    /// without triggering the watchOS microphone permission prompt.
+    func beginWatchRecording(kind: WatchCaptureKind) {
         let record = transferSession.startCapture(kind: kind)
-        let recorder = WatchSegmentedRecorder(store: store)
+        let recorder = recorderFactory(store)
         let transferSession = transferSession
         let captureID = record.id
+
+        resetWaveform()
+        liveOnWatchTranscript = ""
+
+        let useOnDeviceTranscriber = kind == .quickDictation && onDeviceTranscriber.isAvailable
+        if useOnDeviceTranscriber {
+            let transcriber = onDeviceTranscriber
+            transcriber.onPartialTranscript = { [weak self] text in
+                Task { @MainActor in
+                    guard let self, self.activeRecording?.captureID == captureID else { return }
+                    self.liveOnWatchTranscript = text
+                }
+            }
+            transcriber.beginSession()
+            recorder.onPCM16kSamples = { samples in
+                transcriber.feedAudio(samples: samples)
+            }
+        }
 
         recorder.onSegmentFinalized = { descriptor in
             // The bytes were written straight into the durable store by the
             // recorder; only the descriptor event is needed here.
             transferSession.apply(.segmentFinalized(descriptor), captureID: descriptor.captureID)
+        }
+        recorder.onAudioLevel = { [weak self] level in
+            Task { @MainActor in
+                guard let self, self.activeRecording?.captureID == captureID else { return }
+                self.appendWaveformLevel(level)
+            }
         }
         recorder.onInterruptionChanged = { [weak self] interrupted in
             Task { @MainActor in
@@ -287,9 +372,13 @@ final class WatchCaptureCoordinator: ObservableObject {
             transferSession.apply(.failed(reason: reason), captureID: captureID)
             Task { @MainActor in
                 guard let self, self.activeRecording?.captureID == captureID else { return }
+                if useOnDeviceTranscriber {
+                    self.onDeviceTranscriber.cancelSession()
+                }
                 self.recorder = nil
                 self.activeRecording = nil
                 self.isRecordingInterrupted = false
+                self.resetWaveform()
                 if reason == "interrupted" {
                     self.statusBanner = "Recording interrupted — saved audio was queued."
                 } else {
@@ -310,6 +399,9 @@ final class WatchCaptureCoordinator: ObservableObject {
                 device: .watchMicrophone
             )
         } catch {
+            if useOnDeviceTranscriber {
+                onDeviceTranscriber.cancelSession()
+            }
             transferSession.apply(.failed(reason: "sessionStartFailed"), captureID: record.id)
             statusBanner = "Could not start microphone recording."
         }
@@ -321,29 +413,104 @@ final class WatchCaptureCoordinator: ObservableObject {
         guard let recorder else {
             activeRecording = nil
             isRecordingInterrupted = false
+            resetWaveform()
             return
         }
-        let segmentCount = recorder.stop()
+        let metrics = recorder.stopWithMetrics()
         self.recorder = nil
         activeRecording = nil
         isRecordingInterrupted = false
+        resetWaveform()
 
-        let duration = Date().timeIntervalSince(active.startedAt)
-        if segmentCount > 0 {
+        let duration = max(metrics.capturedDuration, Date().timeIntervalSince(active.startedAt))
+        let useOnDeviceTranscriber = active.kind == .quickDictation && onDeviceTranscriber.isAvailable
+
+        // Guard accidental ultra-short / empty taps so blank captures are
+        // discarded cleanly instead of queuing to iPhone.
+        if metrics.segmentCount == 0 || metrics.capturedDuration < Self.minimumCaptureDuration {
+            if useOnDeviceTranscriber {
+                onDeviceTranscriber.cancelSession()
+            }
+            liveOnWatchTranscript = ""
+            store.deleteAudio(active.captureID)
+            transferSession.apply(.failed(reason: "tooShort"), captureID: active.captureID)
+            showTransientBanner("Too short — try again")
+            refreshRecords()
+            updateWarnings()
+            return
+        }
+
+        if useOnDeviceTranscriber {
+            let transcriber = onDeviceTranscriber
+            let transferSession = transferSession
+            let captureID = active.captureID
+            let endedAt = Date()
+            Task { @MainActor [weak self] in
+                let finalText = await transcriber.finishSession()?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedTranscript = (finalText?.isEmpty == false) ? finalText : nil
+                if let resolvedTranscript {
+                    self?.liveOnWatchTranscript = resolvedTranscript
+                }
+                transferSession.apply(
+                    .recordingFinished(
+                        expectedSegmentCount: metrics.segmentCount,
+                        endedAt: endedAt,
+                        durationSeconds: duration,
+                        onWatchTranscript: resolvedTranscript,
+                        onWatchEngineIdentifier: resolvedTranscript != nil
+                            ? transcriber.engineIdentifier
+                            : nil
+                    ),
+                    captureID: captureID
+                )
+                self?.refreshRecords()
+                self?.updateWarnings()
+            }
+        } else {
             transferSession.apply(
                 .recordingFinished(
-                    expectedSegmentCount: segmentCount,
+                    expectedSegmentCount: metrics.segmentCount,
                     endedAt: Date(),
                     durationSeconds: duration
                 ),
                 captureID: active.captureID
             )
-        } else {
-            transferSession.apply(.failed(reason: "noAudioCaptured"), captureID: active.captureID)
-            statusBanner = "Recording was too short to capture audio."
+            refreshRecords()
+            updateWarnings()
         }
-        refreshRecords()
-        updateWarnings()
+    }
+
+    // MARK: - Waveform & Transient Banner Helpers
+
+    private func appendWaveformLevel(_ level: Double) {
+        let clamped = min(1.0, max(0.0, level))
+        var next = waveformLevels
+        if next.count >= MuesliWatchWaveformView.defaultBarCount {
+            next.removeFirst(next.count - MuesliWatchWaveformView.defaultBarCount + 1)
+        }
+        next.append(clamped)
+        waveformLevels = next
+    }
+
+    private func resetWaveform() {
+        waveformLevels = Array(repeating: 0, count: MuesliWatchWaveformView.defaultBarCount)
+    }
+
+    private func clearStatusBanner() {
+        transientBannerTask?.cancel()
+        transientBannerTask = nil
+        statusBanner = nil
+    }
+
+    private func showTransientBanner(_ message: String, duration: Duration = .seconds(3.5)) {
+        transientBannerTask?.cancel()
+        statusBanner = message
+        transientBannerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled, self?.statusBanner == message else { return }
+            self?.statusBanner = nil
+        }
     }
 
     // MARK: - Remote iPhone Microphone Recording
@@ -391,7 +558,7 @@ final class WatchCaptureCoordinator: ObservableObject {
                     device: .pairedIPhoneMicrophone
                 )
                 isRemoteStopQueued = false
-                statusBanner = nil
+                clearStatusBanner()
                 remoteFallbackBanner = nil
             } else {
                 if activeRecording?.captureID == ack.captureID {
@@ -407,14 +574,14 @@ final class WatchCaptureCoordinator: ObservableObject {
                 }
                 isRemoteStopQueued = false
                 remoteFallbackBanner = nil
-                statusBanner = "Stopped on iPhone — transcribing…"
+                showTransientBanner("Stopped on iPhone — transcribing…")
             } else if ack.reason == .captureNotFound {
                 if activeRecording?.captureID == ack.captureID {
                     activeRecording = nil
                 }
                 isRemoteStopQueued = false
                 remoteFallbackBanner = nil
-                statusBanner = "iPhone recording had already finished."
+                showTransientBanner("iPhone recording had already finished.")
             } else {
                 // Reachability dropped; reliable `transferUserInfo` fallback
                 // was queued by `WatchTransferSession`.
@@ -430,9 +597,11 @@ final class WatchCaptureCoordinator: ObservableObject {
                 }
                 isRemoteStopQueued = false
                 remoteFallbackBanner = nil
-                statusBanner = ack.accepted
-                    ? "iPhone recording cancelled."
-                    : "iPhone recording had already ended."
+                showTransientBanner(
+                    ack.accepted
+                        ? "iPhone recording cancelled."
+                        : "iPhone recording had already ended."
+                )
             } else {
                 isRemoteStopQueued = true
                 remoteFallbackBanner =
@@ -488,6 +657,7 @@ final class WatchCaptureCoordinator: ObservableObject {
     var history: [WatchCaptureRecord] {
         Array(
             records
+                .filter { !($0.state == .failed && $0.failureReason == "tooShort") }
                 .sorted { $0.updatedAt > $1.updatedAt }
                 .prefix(WatchResultSummary.watchHistoryLimit)
         )
@@ -524,4 +694,32 @@ final class WatchCaptureCoordinator: ObservableObject {
         }
         warnings = next
     }
+
+    #if DEBUG
+    private func applyDebugPreviewLaunchArgumentsIfPresent() {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-muesli-preview-tinyasr-ready") {
+            tinyASRModelStore.setDebugPreviewState(
+                .ready(packID: WatchTinyASRModelStore.defaultPackID, sizeBytes: 40_461_808)
+            )
+            isOnWatchTranscriberReady = true
+        }
+        guard args.contains("-muesli-preview-recording") else { return }
+        activeRecording = ActiveRecording(
+            captureID: UUID(),
+            kind: .quickDictation,
+            startedAt: Date().addingTimeInterval(-14),
+            device: .watchMicrophone
+        )
+        waveformLevels = [
+            0.12, 0.24, 0.56, 0.82, 0.64,
+            0.35, 0.18, 0.44, 0.91, 0.78,
+            0.52, 0.28, 0.68, 0.95, 0.72,
+            0.40, 0.22, 0.58, 0.84, 0.46
+        ]
+        if args.contains("-muesli-preview-transcript") {
+            liveOnWatchTranscript = "Pick up oat milk and send the design notes before five."
+        }
+    }
+    #endif
 }

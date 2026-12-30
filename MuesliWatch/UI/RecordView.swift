@@ -1,9 +1,10 @@
 import SwiftUI
 import WatchShared
 
-/// The capture surface: Muesli's hero record button, compact kind & microphone
-/// segmented pills, safe meeting stop guard, elapsed time, and concise status
-/// line. Watch Microphone is always the default, offline-capable path.
+/// The capture surface: Muesli's hero record button, live audio waveform,
+/// optional on-Watch live transcript card, compact kind & microphone segmented
+/// pills, safe meeting stop guard, elapsed time, and concise status line.
+/// Watch Microphone is always the default, offline-capable path.
 struct RecordView: View {
     @EnvironmentObject private var coordinator: WatchCaptureCoordinator
     @State private var kind: WatchCaptureKind = .quickDictation
@@ -24,6 +25,10 @@ struct RecordView: View {
                         kindSelector
                         microphoneSelector
                     }
+                }
+
+                if !coordinator.liveOnWatchTranscript.isEmpty {
+                    liveTranscriptCard(coordinator.liveOnWatchTranscript)
                 }
 
                 if hasAdditionalStatusContent {
@@ -83,11 +88,18 @@ struct RecordView: View {
         return kind == .quickDictation && canStartCurrentSelection
     }
 
+    private var isCompactLiveTranscriptActive: Bool {
+        coordinator.activeRecording != nil && !coordinator.liveOnWatchTranscript.isEmpty
+    }
+
     private var recordButton: some View {
         let isRecording = coordinator.activeRecording != nil
         let isDisabled = !isRecording && !canStartCurrentSelection
         let fillTint = buttonFillColor(isRecording: isRecording, isDisabled: isDisabled)
         let glyphColor = primaryGlyphColor(isRecording: isRecording, isDisabled: isDisabled)
+        let outerSize: CGFloat = isCompactLiveTranscriptActive ? 54 : 72
+        let innerSize: CGFloat = isCompactLiveTranscriptActive ? 46 : 60
+        let iconSize: CGFloat = isCompactLiveTranscriptActive ? 17 : 22
 
         return Button {
             if let active = coordinator.activeRecording {
@@ -103,7 +115,7 @@ struct RecordView: View {
             ZStack {
                 Circle()
                     .fill(ringColor(isRecording: isRecording, isDisabled: isDisabled))
-                    .frame(width: 72, height: 72)
+                    .frame(width: outerSize, height: outerSize)
 
                 Group {
                     if coordinator.isStartingRemoteCapture {
@@ -111,11 +123,11 @@ struct RecordView: View {
                             .tint(glyphColor)
                     } else {
                         Image(systemName: primaryButtonIcon(isRecording: isRecording))
-                            .font(.system(size: 22, weight: .semibold))
+                            .font(.system(size: iconSize, weight: .semibold))
                             .foregroundStyle(glyphColor)
                     }
                 }
-                .frame(width: 60, height: 60)
+                .frame(width: innerSize, height: innerSize)
                 .muesliWatchProminentGlass(Circle(), tint: fillTint)
                 .shadow(color: .black.opacity(0.28), radius: 6, x: 0, y: 3)
             }
@@ -232,17 +244,37 @@ struct RecordView: View {
                 )
             }
 
-            Text(coordinator.remoteMicrophoneStatusDescription)
+            Text(idleStatusLineText)
                 .font(MuesliWatchTheme.statusLine())
-                .foregroundStyle(
-                    coordinator.canOfferRemoteMicrophone
-                        ? MuesliWatchTheme.syncGreen
-                        : MuesliWatchTheme.textTertiary
-                )
+                .foregroundStyle(idleStatusLineColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity, alignment: .center)
         }
+    }
+
+    private var idleStatusLineText: String {
+        if kind == .quickDictation,
+           microphone == .watch,
+           coordinator.isOnWatchTranscriberReady
+        {
+            return coordinator.canOfferRemoteMicrophone
+                ? "TinyASR · iPhone ready"
+                : "On-Watch TinyASR ready"
+        }
+        return coordinator.remoteMicrophoneStatusDescription
+    }
+
+    private var idleStatusLineColor: Color {
+        if kind == .quickDictation,
+           microphone == .watch,
+           coordinator.isOnWatchTranscriberReady
+        {
+            return MuesliWatchTheme.syncGreen
+        }
+        return coordinator.canOfferRemoteMicrophone
+            ? MuesliWatchTheme.syncGreen
+            : MuesliWatchTheme.textTertiary
     }
 
     private func micPill(
@@ -296,23 +328,54 @@ struct RecordView: View {
 
     @ViewBuilder
     private func activeControls(for active: WatchCaptureCoordinator.ActiveRecording) -> some View {
-        VStack(spacing: 4) {
-            TimelineView(.periodic(from: active.startedAt, by: 1)) { context in
-                Text(elapsedString(from: active.startedAt, to: context.date))
-                    .font(MuesliWatchTheme.timer())
-                    .foregroundStyle(MuesliWatchTheme.brandBlue)
-                    .monospacedDigit()
-            }
+        VStack(spacing: isCompactLiveTranscriptActive ? 3 : 5) {
+            MuesliWatchWaveformView(
+                mode: active.isRemoteIPhone
+                    ? .breathing
+                    : .live(levels: coordinator.waveformLevels),
+                color: MuesliWatchTheme.brandBlue,
+                isInterrupted: coordinator.isRecordingInterrupted
+            )
+            .frame(height: isCompactLiveTranscriptActive ? 18 : 26)
+            .padding(.horizontal, 4)
 
-            HStack(spacing: 4) {
-                Image(systemName: active.isRemoteIPhone ? "iphone" : "applewatch")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(activeDeviceAndKindLabel(for: active))
-                    .font(MuesliWatchTheme.pill())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+            if isCompactLiveTranscriptActive {
+                HStack(spacing: 6) {
+                    TimelineView(.periodic(from: active.startedAt, by: 1)) { context in
+                        Text(elapsedString(from: active.startedAt, to: context.date))
+                            .font(MuesliWatchTheme.pill())
+                            .foregroundStyle(MuesliWatchTheme.brandBlue)
+                            .monospacedDigit()
+                    }
+                    Text("·")
+                        .font(MuesliWatchTheme.pill())
+                        .foregroundStyle(MuesliWatchTheme.textTertiary)
+                    Image(systemName: active.isRemoteIPhone ? "iphone" : "applewatch")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(MuesliWatchTheme.textSecondary)
+                    Text(active.kind == .meeting ? "Meeting" : "Quick Note")
+                        .font(MuesliWatchTheme.statusLine())
+                        .foregroundStyle(MuesliWatchTheme.textSecondary)
+                        .lineLimit(1)
+                }
+            } else {
+                TimelineView(.periodic(from: active.startedAt, by: 1)) { context in
+                    Text(elapsedString(from: active.startedAt, to: context.date))
+                        .font(MuesliWatchTheme.timer())
+                        .foregroundStyle(MuesliWatchTheme.brandBlue)
+                        .monospacedDigit()
+                }
+
+                HStack(spacing: 4) {
+                    Image(systemName: active.isRemoteIPhone ? "iphone" : "applewatch")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(activeDeviceAndKindLabel(for: active))
+                        .font(MuesliWatchTheme.pill())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .foregroundStyle(MuesliWatchTheme.textPrimary)
             }
-            .foregroundStyle(MuesliWatchTheme.textPrimary)
 
             if let hint = activeStatusHint(for: active) {
                 Text(hint)
@@ -342,6 +405,40 @@ struct RecordView: View {
                 .padding(.top, 2)
             }
         }
+    }
+
+    private func liveTranscriptCard(_ transcript: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(coordinator.activeRecording != nil ? "Live" : "Transcript")
+                    .font(MuesliWatchTheme.chip())
+                Spacer()
+                if coordinator.activeRecording == nil {
+                    Button {
+                        coordinator.dismissLiveTranscript()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(MuesliWatchTheme.textTertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .foregroundStyle(MuesliWatchTheme.brandBlue)
+
+            Text(transcript)
+                .font(MuesliWatchTheme.caption())
+                .foregroundStyle(MuesliWatchTheme.textPrimary)
+                .lineLimit(3)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentTransition(.identity)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .muesliWatchSurface(cornerRadius: MuesliWatchTheme.cornerSmall)
     }
 
     private func activeDeviceAndKindLabel(for active: WatchCaptureCoordinator.ActiveRecording) -> String {

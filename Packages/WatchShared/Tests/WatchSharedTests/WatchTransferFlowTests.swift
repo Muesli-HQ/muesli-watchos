@@ -633,4 +633,194 @@ final class WatchTransferFlowTests: XCTestCase {
         XCTAssertEqual(acks.value.count, 1)
         XCTAssertEqual(acks.value.first?.reason, .started)
     }
+
+    func testFastPathReachableQuickNoteTransfersWithoutReliableFileQueue() {
+        let rig = Rig()
+        rig.hub.isConnected = true
+        rig.hub.isFastFilePathEnabled = true
+
+        let record = rig.recordTwoSegmentQuickNote()
+
+        // Both small segments took the fast path; zero fell back to transferFile.
+        XCTAssertEqual(rig.hub.fastFileTransfersAttempted, 2)
+        XCTAssertEqual(rig.hub.reliableFileTransfersEnqueued, 0)
+        XCTAssertEqual(rig.stagedFiles.value.count, 2)
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .staged)
+        XCTAssertEqual(rig.deletedAudio.value, [record.id])
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .imported)
+    }
+
+    func testFastPathFailureFallsBackToReliableFileTransfer() {
+        let rig = Rig()
+        rig.hub.isConnected = true
+        rig.hub.isFastFilePathEnabled = false
+
+        let record = rig.recordTwoSegmentQuickNote()
+
+        // Fast-path unavailable fell back cleanly to enqueueFile and completed.
+        XCTAssertEqual(rig.hub.fastFileTransfersAttempted, 0)
+        XCTAssertEqual(rig.hub.reliableFileTransfersEnqueued, 2)
+        XCTAssertEqual(rig.stagedFiles.value.count, 2)
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .staged)
+        XCTAssertEqual(rig.deletedAudio.value, [record.id])
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .imported)
+    }
+
+    func testOversizedSegmentBypassesFastPathDirectlyToReliableTransfer() {
+        let rig = Rig()
+        rig.hub.isConnected = true
+        rig.hub.isFastFilePathEnabled = true
+
+        let record = rig.watch.startCapture(kind: .meeting)
+        let largeBytes = Data(repeating: 0x2A, count: WatchFastFileFrame.maxFastPathSegmentBytes + 1)
+        rig.segments.mutate { $0[record.id] = [0: largeBytes] }
+        rig.watch.apply(
+            .segmentFinalized(TestFixtures.descriptor(
+                captureID: record.id,
+                index: 0,
+                data: largeBytes,
+                isFinal: true
+            )),
+            captureID: record.id
+        )
+        rig.watch.apply(
+            .recordingFinished(expectedSegmentCount: 1, endedAt: Date(), durationSeconds: 300),
+            captureID: record.id
+        )
+
+        XCTAssertEqual(rig.hub.fastFileTransfersAttempted, 0)
+        XCTAssertEqual(rig.hub.reliableFileTransfersEnqueued, 1)
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .staged)
+        XCTAssertEqual(rig.deletedAudio.value, [record.id])
+    }
+
+    func testFastPathIntegrityMismatchRejectsAndRetriesReliably() throws {
+        let rig = Rig()
+        rig.hub.isConnected = true
+        rig.hub.isFastFilePathEnabled = true
+
+        let captureID = UUID()
+        let realBytes = TestFixtures.segmentData(index: 0, bytes: 128)
+        let corruptedBytes = Data(repeating: 0xEE, count: 128)
+        let descriptor = TestFixtures.descriptor(captureID: captureID, index: 0, data: realBytes, isFinal: true)
+        let envelope = try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor)
+        let corruptFrame = try WatchFastFileFrame.encode(envelope: envelope, fileData: corruptedBytes)
+
+        let replyEnvelope = try XCTUnwrap(rig.phone.handleIncomingFastFileData(corruptFrame))
+        let receipt = try replyEnvelope.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(receipt.verdict, .rejected)
+        XCTAssertEqual(receipt.reason, .integrityMismatch)
+        XCTAssertTrue(rig.jobs.value[captureID]?.verifiedSegments.isEmpty ?? true)
+
+        // Malformed fast-file data returns nil.
+        XCTAssertNil(rig.phone.handleIncomingFastFileData(Data("garbage".utf8)))
+    }
+
+    func testTextOnlyOnWatchTranscriptQuickNoteRoundTripsEndToEnd() {
+        let rig = Rig()
+        rig.hub.isConnected = true
+
+        let record = rig.watch.startCapture(kind: .quickDictation)
+        rig.watch.apply(
+            .recordingFinished(
+                expectedSegmentCount: 0,
+                endedAt: Date(),
+                durationSeconds: 5,
+                onWatchTranscript: "Remind me to call Alex at 4pm",
+                onWatchEngineIdentifier: "tinyasr-watch"
+            ),
+            captureID: record.id
+        )
+
+        // Phone staged instantaneously without any audio segment transfer.
+        XCTAssertEqual(rig.hub.fastFileTransfersAttempted, 0)
+        XCTAssertEqual(rig.hub.reliableFileTransfersEnqueued, 0)
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .staged)
+        XCTAssertEqual(rig.jobs.value[record.id]?.manifest?.onWatchTranscript, "Remind me to call Alex at 4pm")
+        XCTAssertEqual(rig.stagedCaptureIDs.value, [record.id])
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .imported)
+        XCTAssertEqual(
+            rig.watchRecords.value[record.id]?.displayTranscriptPreview,
+            "Remind me to call Alex at 4pm"
+        )
+
+        // Phone finishes immediately with cleaned transcript.
+        let summary = WatchResultSummary(
+            captureID: record.id,
+            kind: .quickDictation,
+            source: .watch,
+            terminalState: .completed,
+            resolvedTitle: "Quick Dictation",
+            durationSeconds: 5,
+            wordCount: 7,
+            transcriptPreview: "Remind me to call Alex at 4 PM."
+        )
+        rig.phone.finishTranscription(summary)
+
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .completed)
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.state, .completed)
+        XCTAssertEqual(
+            rig.watchRecords.value[record.id]?.displayTranscriptPreview,
+            "Remind me to call Alex at 4 PM."
+        )
+    }
+
+    func testHybridAudioAndOnWatchTranscriptRoundTripsWithFastPathAndAudioVerification() {
+        let rig = Rig()
+        rig.hub.isConnected = false
+
+        let record = rig.watch.startCapture(kind: .quickDictation)
+        let bytes = TestFixtures.segmentData(index: 0, bytes: 512)
+        rig.segments.mutate { $0[record.id] = [0: bytes] }
+        rig.watch.apply(
+            .segmentFinalized(TestFixtures.descriptor(
+                captureID: record.id,
+                index: 0,
+                data: bytes,
+                isFinal: true
+            )),
+            captureID: record.id
+        )
+        rig.watch.apply(
+            .recordingFinished(
+                expectedSegmentCount: 1,
+                endedAt: Date(),
+                durationSeconds: 6,
+                onWatchTranscript: "Draft local transcript",
+                onWatchEngineIdentifier: "tinyasr-watch"
+            ),
+            captureID: record.id
+        )
+
+        // Watch immediately exposes local preview even while offline.
+        XCTAssertEqual(rig.watchRecords.value[record.id]?.displayTranscriptPreview, "Draft local transcript")
+        XCTAssertTrue(rig.deletedAudio.value.isEmpty)
+
+        // Reconnect delivers segment + manifest; iPhone stages only after segment verification.
+        rig.hub.isConnected = true
+        rig.hub.deliverPending()
+        XCTAssertEqual(rig.stagedFiles.value.count, 1)
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .staged)
+        XCTAssertEqual(rig.jobs.value[record.id]?.manifest?.onWatchTranscript, "Draft local transcript")
+        XCTAssertEqual(rig.deletedAudio.value, [record.id])
+    }
+
+    func testZeroExpectedSegmentsWithoutOnWatchTranscriptNeverStagesEndToEnd() {
+        let rig = Rig()
+        rig.hub.isConnected = true
+
+        let record = rig.watch.startCapture(kind: .quickDictation)
+        rig.watch.apply(
+            .recordingFinished(
+                expectedSegmentCount: 0,
+                endedAt: Date(),
+                durationSeconds: 3
+            ),
+            captureID: record.id
+        )
+
+        XCTAssertEqual(rig.jobs.value[record.id]?.state, .receiving)
+        XCTAssertTrue(rig.stagedCaptureIDs.value.isEmpty)
+        XCTAssertTrue(rig.deletedAudio.value.isEmpty)
+    }
 }

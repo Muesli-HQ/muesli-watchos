@@ -21,6 +21,8 @@ settings:
 packages:
   WatchShared:
     path: Packages/WatchShared
+  TinyASRWatch:
+    path: Packages/TinyASRWatch
 
 targets:
   MuesliWatch:
@@ -41,6 +43,8 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: YES
     dependencies:
       - package: WatchShared
+      - package: TinyASRWatch
+        product: TinyASR
 
   MuesliWatchTests:
     type: bundle.unit-test
@@ -59,6 +63,8 @@ targets:
     dependencies:
       - target: MuesliWatch
       - package: WatchShared
+      - package: TinyASRWatch
+        product: TinyASR
 
   MuesliWatchHarness:
     type: application

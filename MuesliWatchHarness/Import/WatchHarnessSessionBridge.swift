@@ -22,6 +22,15 @@ final class WatchHarnessSessionBridge: NSObject, WatchTransportSink, @unchecked 
         ) -> Void
     )?
 
+    /// Handles binary fast-path file frames (`WatchFastFileFrame`) delivered
+    /// via `WCSession.sendMessageData` and returns the encoded receipt reply.
+    var onMessageDataWithReply: (
+        @Sendable (
+            _ data: Data,
+            _ reply: @escaping @Sendable (Data) -> Void
+        ) -> Void
+    )?
+
     private var session: WCSession? {
         WCSession.isSupported() ? WCSession.default : nil
     }
@@ -174,6 +183,28 @@ extension WatchHarnessSessionBridge: WCSessionDelegate {
 
     nonisolated func session(
         _ session: WCSession,
+        didReceiveMessageData messageData: Data
+    ) {
+        onMessageDataWithReply?(messageData) { _ in }
+    }
+
+    nonisolated func session(
+        _ session: WCSession,
+        didReceiveMessageData messageData: Data,
+        replyHandler: @escaping (Data) -> Void
+    ) {
+        if let onMessageDataWithReply {
+            let replyBox = UncheckedDataReplyHandler(replyHandler)
+            onMessageDataWithReply(messageData) { replyData in
+                replyBox.call(replyData)
+            }
+        } else {
+            replyHandler(Data())
+        }
+    }
+
+    nonisolated func session(
+        _ session: WCSession,
         didReceive file: WCSessionFile
     ) {
         guard
@@ -204,5 +235,17 @@ private struct UncheckedReplyHandler: @unchecked Sendable {
 
     func call(_ reply: [String: Any]) {
         handler(reply)
+    }
+}
+
+private struct UncheckedDataReplyHandler: @unchecked Sendable {
+    private let handler: (Data) -> Void
+
+    init(_ handler: @escaping (Data) -> Void) {
+        self.handler = handler
+    }
+
+    func call(_ data: Data) {
+        handler(data)
     }
 }

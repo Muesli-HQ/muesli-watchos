@@ -16,8 +16,14 @@ public final class MockWatchTransportHub {
     public private(set) var pendingWatchToPhone: [Item] = []
     public private(set) var pendingPhoneToWatch: [Item] = []
     public private(set) var latestPhoneContext: WatchTransportEnvelope?
+    public private(set) var fastFileTransfersAttempted = 0
+    public private(set) var reliableFileTransfersEnqueued = 0
 
     public var isConnected = true
+    /// Controls whether reachable `sendFileImmediate` succeeds over the
+    /// `WatchFastFileFrame` fast path or returns `.notReachable` to exercise
+    /// fallback to `enqueueFile`.
+    public var isFastFilePathEnabled = true
     /// Guards against reentrant delivery: items routed mid-delivery are
     /// drained by the active delivery loop instead.
     private var isDelivering = false
@@ -44,6 +50,14 @@ public final class MockWatchTransportHub {
             },
             isConnected: { [weak self] in
                 self?.isConnected ?? false
+            },
+            fastFileSender: { [weak self] file, envelope, replyHandler in
+                self?.handleFastFile(
+                    file,
+                    envelope: envelope,
+                    direction: .watchToPhone,
+                    replyHandler: replyHandler
+                )
             }
         )
     }
@@ -62,6 +76,14 @@ public final class MockWatchTransportHub {
             },
             isConnected: { [weak self] in
                 self?.isConnected ?? false
+            },
+            fastFileSender: { [weak self] file, envelope, replyHandler in
+                self?.handleFastFile(
+                    file,
+                    envelope: envelope,
+                    direction: .phoneToWatch,
+                    replyHandler: replyHandler
+                )
             }
         )
     }
@@ -72,6 +94,9 @@ public final class MockWatchTransportHub {
     }
 
     private func route(_ item: Item, direction: Direction) {
+        if case .file = item, direction == .watchToPhone {
+            reliableFileTransfersEnqueued += 1
+        }
         switch direction {
         case .watchToPhone:
             pendingWatchToPhone.append(item)
@@ -80,6 +105,30 @@ public final class MockWatchTransportHub {
         }
         if isConnected, !isDelivering {
             deliverPending()
+        }
+    }
+
+    private func handleFastFile(
+        _ file: WatchFilePayload,
+        envelope: WatchTransportEnvelope,
+        direction: Direction,
+        replyHandler: (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+    ) {
+        guard isConnected, isFastFilePathEnabled, direction == .watchToPhone else {
+            replyHandler?(.failure(WatchTransportError.notReachable))
+            return
+        }
+        fastFileTransfersAttempted += 1
+        guard let frameData = try? WatchFastFileFrame.encode(envelope: envelope, fileData: file.data) else {
+            replyHandler?(.failure(WatchTransportError.payloadTooLarge))
+            return
+        }
+        if let importSession = phoneReceiver as? WatchImportSession,
+           let replyEnvelope = importSession.handleIncomingFastFileData(frameData)
+        {
+            replyHandler?(.success(replyEnvelope))
+        } else {
+            replyHandler?(.failure(WatchTransportError.invalidReply))
         }
     }
 
@@ -144,6 +193,8 @@ public final class MockWatchTransportHub {
         pendingWatchToPhone.removeAll()
         pendingPhoneToWatch.removeAll()
         latestPhoneContext = nil
+        fastFileTransfersAttempted = 0
+        reliableFileTransfersEnqueued = 0
     }
 
     /// Fault injection: drops everything queued for the Watch (e.g. lost
@@ -178,15 +229,26 @@ public final class MockWatchTransportHub {
         let router: (Item) -> Void
         let contextPublisher: (WatchTransportEnvelope) -> Void
         let isConnected: () -> Bool
+        let fastFileSender: (
+            WatchFilePayload,
+            WatchTransportEnvelope,
+            (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+        ) -> Void
 
         init(
             router: @escaping (Item) -> Void,
             publishContext: @escaping (WatchTransportEnvelope) -> Void,
-            isConnected: @escaping () -> Bool
+            isConnected: @escaping () -> Bool,
+            fastFileSender: @escaping (
+                WatchFilePayload,
+                WatchTransportEnvelope,
+                (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+            ) -> Void
         ) {
             self.router = router
             self.contextPublisher = publishContext
             self.isConnected = isConnected
+            self.fastFileSender = fastFileSender
         }
 
         func enqueueReliable(_ envelope: WatchTransportEnvelope) {
@@ -220,6 +282,14 @@ public final class MockWatchTransportHub {
                 }
                 replyHandler?(.failure(WatchTransportError.notReachable))
             }
+        }
+
+        func sendFileImmediate(
+            _ file: WatchFilePayload,
+            envelope: WatchTransportEnvelope,
+            replyHandler: (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+        ) {
+            fastFileSender(file, envelope, replyHandler)
         }
     }
 }

@@ -117,6 +117,186 @@ final class WatchCaptureCoordinatorTests: XCTestCase {
             "Watch deletes local segment audio only after durable importComplete receipt"
         )
     }
+
+    @MainActor
+    func testUltraShortRecordingTriggersTooShortHintWithoutPollutingHistory() {
+        let backend = InlineMockBackend()
+        let coordinator = WatchCaptureCoordinator(
+            store: store,
+            bridge: WatchSessionBridge(),
+            recorderFactory: { store in
+                WatchSegmentedRecorder(
+                    store: store,
+                    segmentDuration: 10.0,
+                    minimumDuration: WatchCaptureCoordinator.minimumCaptureDuration,
+                    backend: backend,
+                    observeSessionNotifications: false
+                )
+            }
+        )
+
+        coordinator.beginWatchRecording(kind: .quickDictation)
+        XCTAssertNotNil(coordinator.activeRecording)
+        backend.emitAudio(sampleRate: 16_000, frames: 1600) // 0.1s (< 0.35s guard)
+        coordinator.stop()
+
+        XCTAssertNil(coordinator.activeRecording)
+        XCTAssertEqual(coordinator.statusBanner, "Too short — try again")
+        XCTAssertTrue(coordinator.history.isEmpty, "discarded empty taps should not pollute Watch history")
+        XCTAssertEqual(coordinator.pendingCount, 0)
+    }
+
+    @MainActor
+    func testOnDeviceTranscriberReceivesPCMAndUpdatesLiveTranscript() async throws {
+        let backend = InlineMockBackend()
+        let transcriber = MockWatchTranscriber(finalResult: "Send the summary at three.")
+        let coordinator = WatchCaptureCoordinator(
+            store: store,
+            bridge: WatchSessionBridge(),
+            onDeviceTranscriber: transcriber,
+            recorderFactory: { store in
+                WatchSegmentedRecorder(
+                    store: store,
+                    segmentDuration: 10.0,
+                    minimumDuration: WatchCaptureCoordinator.minimumCaptureDuration,
+                    backend: backend,
+                    observeSessionNotifications: false
+                )
+            }
+        )
+
+        coordinator.beginWatchRecording(kind: .quickDictation)
+        backend.emitAudio(sampleRate: 16_000, frames: 8000) // 0.5s
+        transcriber.emitPartial("Send the summary")
+
+        // Give MainActor task a brief tick to absorb partial transcript.
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(coordinator.liveOnWatchTranscript, "Send the summary")
+
+        coordinator.stop()
+        try? await Task.sleep(for: .milliseconds(80))
+
+        XCTAssertEqual(coordinator.liveOnWatchTranscript, "Send the summary at three.")
+        XCTAssertGreaterThan(transcriber.receivedSampleCount, 0)
+        XCTAssertEqual(transcriber.beginCount, 1)
+        XCTAssertEqual(transcriber.finishCount, 1)
+
+        let persistedRecord = try XCTUnwrap(coordinator.records.first)
+        XCTAssertEqual(persistedRecord.manifest.onWatchTranscript, "Send the summary at three.")
+        XCTAssertEqual(persistedRecord.manifest.onWatchEngineIdentifier, "mock-tinyasr")
+        XCTAssertEqual(persistedRecord.displayTranscriptPreview, "Send the summary at three.")
+    }
+
+    func testFastPathFrameStagesRealRecorderAACSegmentAndRepliesWithReceipt() throws {
+        let store = self.store!
+        let backend = InlineMockBackend()
+        let recorder = WatchSegmentedRecorder(
+            store: store,
+            segmentDuration: 10.0,
+            minimumDuration: 0.1,
+            backend: backend,
+            observeSessionNotifications: false
+        )
+
+        let box = DescriptorBox()
+        recorder.onSegmentFinalized = { descriptor in
+            box.set(descriptor)
+        }
+        let captureID = UUID()
+        try recorder.start(captureID: captureID)
+        backend.emitAudio(sampleRate: 16_000, frames: 6400) // 0.4s
+        let count = recorder.stop()
+        XCTAssertEqual(count, 1)
+
+        let descriptor = try XCTUnwrap(box.value)
+        let segmentBytes = try XCTUnwrap(store.segmentData(captureID, index: 0))
+        XCTAssertLessThanOrEqual(segmentBytes.count, WatchFastFileFrame.maxFastPathSegmentBytes)
+
+        let envelope = try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor)
+        let frame = try WatchFastFileFrame.encode(envelope: envelope, fileData: segmentBytes)
+
+        let hub = MockWatchTransportHub()
+        let phoneSession = WatchImportSession(
+            sink: hub.makePhoneSink(),
+            stageFile: { _, _, _ in true },
+            persist: { _ in },
+            onResult: { _ in },
+            onStaged: { _ in }
+        )
+
+        let replyEnvelope = try XCTUnwrap(phoneSession.handleIncomingFastFileData(frame))
+        XCTAssertEqual(replyEnvelope.type, .receipt)
+        let receipt = try replyEnvelope.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(receipt.verdict, .accepted)
+        XCTAssertEqual(receipt.reason, .verified)
+
+        let replyData = try WatchFastFileFrame.encodeEnvelope(replyEnvelope)
+        let decodedReply = try XCTUnwrap(WatchFastFileFrame.decodeEnvelope(replyData))
+        XCTAssertEqual(decodedReply, replyEnvelope)
+    }
+}
+
+private final class DescriptorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: WatchAudioSegmentDescriptor?
+
+    var value: WatchAudioSegmentDescriptor? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _value
+    }
+
+    func set(_ value: WatchAudioSegmentDescriptor) {
+        lock.lock()
+        _value = value
+        lock.unlock()
+    }
+}
+
+private final class MockWatchTranscriber: WatchOnDeviceTranscribing, @unchecked Sendable {
+    let isAvailable = true
+    let engineIdentifier = "mock-tinyasr"
+    var onPartialTranscript: (@Sendable (String) -> Void)?
+
+    private let lock = NSLock()
+    private let finalResult: String?
+    private(set) var beginCount = 0
+    private(set) var finishCount = 0
+    private(set) var cancelCount = 0
+    private(set) var receivedSampleCount = 0
+
+    init(finalResult: String?) {
+        self.finalResult = finalResult
+    }
+
+    func beginSession() {
+        lock.lock()
+        beginCount += 1
+        lock.unlock()
+    }
+
+    func feedAudio(samples: [Float]) {
+        lock.lock()
+        receivedSampleCount += samples.count
+        lock.unlock()
+    }
+
+    func emitPartial(_ text: String) {
+        onPartialTranscript?(text)
+    }
+
+    func finishSession() async -> String? {
+        lock.withLock {
+            finishCount += 1
+        }
+        return finalResult
+    }
+
+    func cancelSession() {
+        lock.lock()
+        cancelCount += 1
+        lock.unlock()
+    }
 }
 
 private final class InlineMockBackend: WatchAudioCaptureBackend, @unchecked Sendable {

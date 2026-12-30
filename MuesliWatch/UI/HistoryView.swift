@@ -1,19 +1,27 @@
 import SwiftUI
 import WatchShared
 
-/// The compact Watch history: the 20 most recent Watch-originated
-/// captures. Voice notes surface up to 600 transcript characters; meetings
-/// surface title, duration, word count, and status.
+/// The compact Watch history: an on-Watch TinyASR Quick Notes status card
+/// followed by the 20 most recent Watch-originated captures. Voice notes
+/// surface up to 600 transcript characters; meetings surface title, duration,
+/// word count, and status.
 struct HistoryView: View {
     @EnvironmentObject private var coordinator: WatchCaptureCoordinator
 
     var body: some View {
-        Group {
+        List {
+            OnWatchTinyASRCard(
+                modelStore: coordinator.tinyASRModelStore,
+                onRemove: { coordinator.removeOnWatchModel() }
+            )
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 6, trailing: 2))
+
             if coordinator.history.isEmpty {
-                VStack(spacing: 6) {
+                VStack(spacing: 4) {
                     Image("MuesliAppIcon")
                         .resizable()
-                        .frame(width: 34, height: 34)
+                        .frame(width: 28, height: 28)
                         .clipShape(RoundedRectangle(
                             cornerRadius: MuesliWatchTheme.cornerSmall,
                             style: .continuous
@@ -27,19 +35,142 @@ struct HistoryView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 2, leading: 2, bottom: 4, trailing: 2))
             } else {
-                List(coordinator.history) { record in
+                ForEach(coordinator.history) { record in
                     CaptureRow(record: record)
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
                 }
-                .listStyle(.carousel)
             }
         }
+        .listStyle(.carousel)
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct OnWatchTinyASRCard: View {
+    @ObservedObject var modelStore: WatchTinyASRModelStore
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("On-Watch Quick Notes")
+                .font(MuesliWatchTheme.font(size: 12, weight: .semibold, relativeTo: .callout))
+                .foregroundStyle(MuesliWatchTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+
+            switch modelStore.state {
+            case .notDownloaded:
+                HStack(spacing: 6) {
+                    Text("TinyASR · 34 MB")
+                        .font(MuesliWatchTheme.statusLine())
+                        .foregroundStyle(MuesliWatchTheme.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
+                    Button {
+                        modelStore.downloadDefaultPack()
+                    } label: {
+                        Text("Download")
+                            .font(MuesliWatchTheme.chip())
+                            .foregroundStyle(MuesliWatchTheme.onAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(MuesliWatchTheme.brandBlue, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+            case .downloading(let progress, let label):
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text(label)
+                            .font(MuesliWatchTheme.statusLine())
+                            .foregroundStyle(MuesliWatchTheme.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: 4)
+                        Text("\(Int((progress * 100).rounded()))%")
+                            .font(MuesliWatchTheme.chip())
+                            .foregroundStyle(MuesliWatchTheme.brandBlue)
+                            .monospacedDigit()
+                    }
+                    ProgressView(value: progress)
+                        .tint(MuesliWatchTheme.brandBlue)
+                    HStack {
+                        Spacer()
+                        Button {
+                            modelStore.cancelDownload()
+                        } label: {
+                            Text("Cancel")
+                                .font(MuesliWatchTheme.chip())
+                                .foregroundStyle(MuesliWatchTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+            case .ready:
+                HStack(alignment: .center, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(MuesliWatchTheme.syncGreen)
+                                .frame(width: 6, height: 6)
+                            Text("TinyASR Ready")
+                                .font(MuesliWatchTheme.font(size: 11, weight: .semibold, relativeTo: .caption2))
+                                .foregroundStyle(MuesliWatchTheme.syncGreen)
+                                .lineLimit(1)
+                        }
+                        Text("Live text on Watch")
+                            .font(MuesliWatchTheme.font(size: 10, relativeTo: .caption2))
+                            .foregroundStyle(MuesliWatchTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Button(role: .destructive) {
+                        onRemove()
+                    } label: {
+                        Text("Remove")
+                            .font(MuesliWatchTheme.chip())
+                            .foregroundStyle(MuesliWatchTheme.destructive)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(MuesliWatchTheme.destructiveSubtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+            case .failed(let reason):
+                HStack(spacing: 6) {
+                    Text(reason)
+                        .font(MuesliWatchTheme.font(size: 10, weight: .medium, relativeTo: .caption2))
+                        .foregroundStyle(MuesliWatchTheme.destructive)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button {
+                        modelStore.downloadDefaultPack()
+                    } label: {
+                        Text("Retry")
+                            .font(MuesliWatchTheme.chip())
+                            .foregroundStyle(MuesliWatchTheme.onAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(MuesliWatchTheme.brandBlue, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .muesliWatchSurface(cornerRadius: MuesliWatchTheme.cornerSmall)
     }
 }
 
@@ -87,7 +218,8 @@ private struct CaptureRow: View {
 
     private var transcriptPreview: String? {
         guard record.manifest.kind == .quickDictation else { return nil }
-        return record.result?.transcriptPreview
+        let preview = record.displayTranscriptPreview
+        return preview.isEmpty ? nil : preview
     }
 
     private var detailLine: String {

@@ -82,6 +82,12 @@ public struct WatchAudioFormat: Codable, Sendable, Equatable {
 /// the manifest is interim (`isFinal == false`); the final manifest pins
 /// `expectedFinalSegmentCount`, which the iPhone uses to detect and repair
 /// missing segments before any transcription begins.
+///
+/// When an on-Watch engine transcribes a Quick Note locally, it may attach
+/// `onWatchTranscript` and `onWatchEngineIdentifier`. A final manifest with
+/// `expectedFinalSegmentCount == 0` and a non-empty `onWatchTranscript` is a
+/// valid text-only Watch capture; a zero-segment manifest with no transcript
+/// is still rejected from staging to guard against premature audio deletion.
 public struct WatchCaptureManifest: Codable, Sendable, Equatable {
     public var schemaVersion: Int
     public var captureID: UUID
@@ -94,6 +100,8 @@ public struct WatchCaptureManifest: Codable, Sendable, Equatable {
     public var source: WatchCaptureSource
     public var expectedFinalSegmentCount: Int?
     public var isFinal: Bool
+    public var onWatchTranscript: String?
+    public var onWatchEngineIdentifier: String?
 
     public init(
         schemaVersion: Int = WatchSchema.current,
@@ -106,7 +114,9 @@ public struct WatchCaptureManifest: Codable, Sendable, Equatable {
         durationSeconds: Double = 0,
         source: WatchCaptureSource = .watch,
         expectedFinalSegmentCount: Int? = nil,
-        isFinal: Bool = false
+        isFinal: Bool = false,
+        onWatchTranscript: String? = nil,
+        onWatchEngineIdentifier: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.captureID = captureID
@@ -119,10 +129,51 @@ public struct WatchCaptureManifest: Codable, Sendable, Equatable {
         self.source = source
         self.expectedFinalSegmentCount = expectedFinalSegmentCount
         self.isFinal = isFinal
+        self.onWatchTranscript = onWatchTranscript
+        self.onWatchEngineIdentifier = onWatchEngineIdentifier
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        captureID = try container.decode(UUID.self, forKey: .captureID)
+        kind = try container.decode(WatchCaptureKind.self, forKey: .kind)
+        captureDevice = try container.decode(WatchCaptureDevice.self, forKey: .captureDevice)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        startedAt = try container.decode(Date.self, forKey: .startedAt)
+        endedAt = try container.decodeIfPresent(Date.self, forKey: .endedAt)
+        durationSeconds = try container.decode(Double.self, forKey: .durationSeconds)
+        source = try container.decode(WatchCaptureSource.self, forKey: .source)
+        expectedFinalSegmentCount = try container.decodeIfPresent(Int.self, forKey: .expectedFinalSegmentCount)
+        isFinal = try container.decode(Bool.self, forKey: .isFinal)
+        onWatchTranscript = try container.decodeIfPresent(String.self, forKey: .onWatchTranscript)
+        onWatchEngineIdentifier = try container.decodeIfPresent(String.self, forKey: .onWatchEngineIdentifier)
     }
 
     public var resolvedTitle: String {
         title ?? kind.defaultTitle
+    }
+
+    /// Whether `onWatchTranscript` contains non-whitespace text.
+    public var hasNonEmptyOnWatchTranscript: Bool {
+        guard let text = onWatchTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return false
+        }
+        return !text.isEmpty
+    }
+
+    /// Whether this manifest declares a valid text-only Watch capture
+    /// (final, zero audio segments expected, and a non-empty local transcript).
+    public var isTextOnlyOnWatchCapture: Bool {
+        isFinal && (expectedFinalSegmentCount ?? 0) == 0 && hasNonEmptyOnWatchTranscript
+    }
+
+    /// Whether this capture expects audio segments to be transferred and
+    /// verified. Returns `false` only for valid text-only Watch captures;
+    /// zero-segment manifests without a transcript still report `true` so
+    /// staging cannot complete prematurely.
+    public var hasAudioSegments: Bool {
+        !isTextOnlyOnWatchCapture
     }
 }
 

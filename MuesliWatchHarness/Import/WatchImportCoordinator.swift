@@ -126,6 +126,16 @@ final class WatchImportCoordinator: ObservableObject {
                 reply(nil)
             }
         }
+        bridge.onMessageDataWithReply = { data, reply in
+            guard
+                let receiptEnvelope = session.handleIncomingFastFileData(data),
+                let replyData = try? WatchFastFileFrame.encodeEnvelope(receiptEnvelope)
+            else {
+                reply(Data())
+                return
+            }
+            reply(replyData)
+        }
         bridge.activate()
         refreshJobs()
         resumeUnfinishedJobsOnLaunch()

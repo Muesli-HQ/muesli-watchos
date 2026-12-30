@@ -36,26 +36,39 @@ user's Apple devices.
   with `completeUntilFirstUserAuthentication` data protection and atomic
   write-then-rename record persistence.
 - **Channel taxonomy (`WCSession`):**
-  - `transferFile`: Audio segments (with `WatchAudioSegmentDescriptor` envelope
-    as metadata), passed directly from durable Application Support URLs without
-    temporary outbox duplication.
-  - `transferUserInfo`: Durable, ordered control payloads — manifests, receipts,
-    status updates, missing-segment re-requests, terminal result summaries,
+  - `sendMessageData` (`WatchFastFileFrame`, magic `MWF1`, up to 256 KiB ≈
+    ~60s of 32 kbps AAC-LC): Zero-base64 binary fast path for small reachable
+    segments, staging synchronously on iPhone and returning the
+    `WatchTransferReceipt` envelope in `replyHandler`; transparently falls back
+    to `transferFile` on any reachability error, failure, or oversized segment.
+  - `transferFile`: Durable background channel for meeting segments, segments
+    larger than 256 KiB, and any offline/fallback audio transfer, passed
+    directly from durable Application Support URLs without temporary outbox
+    duplication.
+  - `transferUserInfo`: Durable, ordered control payloads — manifests (used as
+    automatic fallback behind reachable `sendMessage`), receipts, status
+    updates, missing-segment re-requests, terminal result summaries,
     `WatchHistorySync` batches, and fallback `.stopRecording`/`.cancelRecording`
     commands.
   - `updateApplicationContext`: Replaceable `WatchPhoneAvailability` readiness
     state.
   - `sendMessage` (+ `replyHandler`): Reachable-only immediate remote iPhone
-    Mic commands and synchronous `WatchRemoteCommandAck` replies.
+    Mic commands, synchronous `WatchRemoteCommandAck` replies, and low-latency
+    reachable manifest delivery (with `transferUserInfo` fallback).
 - **Integrity & deletion invariant:**
   1. The Watch dispatches each finalized segment once (`dispatchedSegmentIndices`)
      and reconciles against `WCSession.outstandingFileTransfers` on relaunch
      (`WatchSegmentTransferKey`) to prevent duplicate enqueues.
-  2. The iPhone stages each incoming `WCSessionFile` into durable storage
-     synchronously before returning from `session(_:didReceive:)`, then verifies
-     byte count and SHA-256 against the descriptor before acknowledging.
+  2. The iPhone stages each incoming `WCSessionFile` (or `WatchFastFileFrame`)
+     into durable storage synchronously before returning from the delegate,
+     then verifies byte count and SHA-256 against the descriptor before
+     acknowledging.
   3. An import job becomes `.staged` only when `expectedSegmentCount > 0` and
-     every index in `0..<expectedSegmentCount` is verified (`missingSegmentIndices.isEmpty`).
+     every index in `0..<expectedSegmentCount` is verified
+     (`missingSegmentIndices.isEmpty`) — OR when the final manifest explicitly
+     declares a valid text-only on-Watch capture (`expectedFinalSegmentCount == 0`
+     with a non-empty trimmed `onWatchTranscript`). Zero-segment manifests
+     without a local transcript still never stage or trigger audio deletion.
   4. The Watch deletes local audio **only** after receiving the durable
      `importComplete` receipt.
   5. If receipts or terminal summaries are lost in transit, a re-announced final

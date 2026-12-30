@@ -368,7 +368,7 @@ public final class WatchTransferSession: WatchTransportReceiver, @unchecked Send
                     let manifest = snapshot[captureID]?.manifest,
                     let envelope = try? WatchTransportEnvelope.encode(manifest, type: .manifest)
                 else { continue }
-                sink.enqueueReliable(envelope)
+                sink.sendImmediate(envelope, fallbackToReliable: true, replyHandler: nil)
 
             case .sendSegment(let captureID, let index):
                 guard
@@ -378,10 +378,22 @@ public final class WatchTransferSession: WatchTransportReceiver, @unchecked Send
                     let envelope = try? WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor)
                 else { continue }
                 let name = "\(captureID.uuidString)-\(String(format: "%06d", index)).m4a"
-                sink.enqueueFile(
-                    WatchFilePayload(suggestedName: name, data: data),
-                    envelope: envelope
-                )
+                let payload = WatchFilePayload(suggestedName: name, data: data)
+                if data.count <= WatchFastFileFrame.maxFastPathSegmentBytes,
+                   !record.rejectedSegmentIndices.contains(index)
+                {
+                    sink.sendFileImmediate(payload, envelope: envelope) { [weak self] result in
+                        guard let self else { return }
+                        switch result {
+                        case .success(let replyEnvelope):
+                            self.receive(replyEnvelope)
+                        case .failure:
+                            self.sink.enqueueFile(payload, envelope: envelope)
+                        }
+                    }
+                } else {
+                    sink.enqueueFile(payload, envelope: envelope)
+                }
                 apply(.segmentTransferScheduled(index: index), captureID: captureID)
 
             case .deleteLocalAudio(let captureID):

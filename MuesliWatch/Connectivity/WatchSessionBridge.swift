@@ -140,6 +140,60 @@ final class WatchSessionBridge: NSObject, WatchTransportSink, @unchecked Sendabl
         }
     }
 
+    func sendFileImmediate(
+        _ file: WatchFilePayload,
+        envelope: WatchTransportEnvelope,
+        replyHandler: (@Sendable (Result<WatchTransportEnvelope, Error>) -> Void)?
+    ) {
+        guard file.data.count <= WatchFastFileFrame.maxFastPathSegmentBytes else {
+            if let replyHandler {
+                replyHandler(.failure(WatchTransportError.payloadTooLarge))
+            } else {
+                enqueueFile(file, envelope: envelope)
+            }
+            return
+        }
+
+        guard let session, session.activationState == .activated, session.isReachable else {
+            if let replyHandler {
+                replyHandler(.failure(WatchTransportError.notReachable))
+            } else {
+                enqueueFile(file, envelope: envelope)
+            }
+            return
+        }
+
+        let frameData: Data
+        do {
+            frameData = try WatchFastFileFrame.encode(envelope: envelope, fileData: file.data)
+        } catch {
+            if let replyHandler {
+                replyHandler(.failure(error))
+            } else {
+                enqueueFile(file, envelope: envelope)
+            }
+            return
+        }
+
+        session.sendMessageData(
+            frameData,
+            replyHandler: { replyData in
+                if let replyEnvelope = WatchFastFileFrame.decodeEnvelope(replyData) {
+                    replyHandler?(.success(replyEnvelope))
+                } else {
+                    replyHandler?(.failure(WatchTransportError.invalidReply))
+                }
+            },
+            errorHandler: { [weak self] error in
+                if let replyHandler {
+                    replyHandler(.failure(error))
+                } else {
+                    self?.enqueueFile(file, envelope: envelope)
+                }
+            }
+        )
+    }
+
     func publishContext(_ envelope: WatchTransportEnvelope) {
         guard let session, session.activationState == .activated else { return }
         try? session.updateApplicationContext(envelope.asDictionary())

@@ -46,6 +46,12 @@ public struct WatchImportJob: Codable, Sendable, Equatable, Identifiable {
         self.updatedAt = now
     }
 
+    /// Whether the final manifest declares a valid text-only Watch capture
+    /// (zero audio segments expected + non-empty `onWatchTranscript`).
+    public var isTextOnlyOnWatchCapture: Bool {
+        manifest?.isTextOnlyOnWatchCapture ?? false
+    }
+
     /// Expected segment indices minus verified ones. Only meaningful once
     /// the final manifest has declared a positive expected count.
     public var missingSegmentIndices: [Int] {
@@ -54,6 +60,9 @@ public struct WatchImportJob: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var allExpectedSegmentsVerified: Bool {
+        if isTextOnlyOnWatchCapture {
+            return true
+        }
         guard let expectedSegmentCount, expectedSegmentCount > 0 else { return false }
         return missingSegmentIndices.isEmpty
     }

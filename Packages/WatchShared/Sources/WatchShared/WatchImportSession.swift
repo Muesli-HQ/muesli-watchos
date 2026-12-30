@@ -124,6 +124,76 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
         )
     }
 
+    /// Synchronous fast-path receiver for `WCSession.sendMessageData(_:replyHandler:)`.
+    /// Decodes a `WatchFastFileFrame` (`MWF1`), stages the segment bytes
+    /// durably before acknowledging, verifies byte count + SHA-256, advances
+    /// `WatchImportReducer`, and returns the resulting `WatchTransferReceipt`
+    /// envelope to send directly back via `replyHandler`.
+    ///
+    /// Returns `nil` only if `data` is not a valid `MWF1` segment frame.
+    public func handleIncomingFastFileData(_ data: Data) -> WatchTransportEnvelope? {
+        guard
+            let frame = WatchFastFileFrame.decode(data),
+            frame.envelope.type == .segmentDescriptor,
+            let descriptor = try? frame.envelope.decode(WatchAudioSegmentDescriptor.self)
+        else {
+            return nil
+        }
+
+        // 1. Durable staging must happen before any acknowledgement.
+        guard stageFileHandler(descriptor.captureID, descriptor.index, frame.fileData) else {
+            let receipt = WatchTransferReceipt(
+                subject: .segment(captureID: descriptor.captureID, index: descriptor.index),
+                verdict: .rejected,
+                reason: .retryLater,
+                issuedAt: now()
+            )
+            return try? WatchTransportEnvelope.encode(receipt, type: .receipt)
+        }
+
+        // 2. Verify byte count + SHA-256 and advance the reducer.
+        let verification = WatchIntegrity.verify(frame.fileData, descriptor: descriptor)
+        let effects = applyReturningEffects(
+            .segmentStaged(descriptor: descriptor, verification: verification),
+            captureID: descriptor.captureID,
+            suppressSegmentReceiptTransport: true
+        )
+
+        var segmentReceipt: WatchTransferReceipt?
+        var importCompleteReceipt: WatchTransferReceipt?
+        for effect in effects {
+            guard case .sendReceipt(let receipt) = effect else { continue }
+            switch receipt.subject {
+            case .importComplete:
+                importCompleteReceipt = receipt
+            case .segment:
+                segmentReceipt = receipt
+            }
+        }
+
+        if let primary = importCompleteReceipt ?? segmentReceipt {
+            return try? WatchTransportEnvelope.encode(primary, type: .receipt)
+        }
+
+        // Terminal verified jobs ignore late segments in the reducer; reply
+        // with an accepted duplicate importComplete receipt so the Watch does
+        // not fall back to transferFile on a late fast-path resend.
+        let isTerminalVerified: Bool = withLock {
+            guard let job = jobs[descriptor.captureID] else { return false }
+            return job.state.isTerminal && job.allExpectedSegmentsVerified
+        }
+        if isTerminalVerified {
+            let receipt = WatchTransferReceipt(
+                subject: .importComplete(captureID: descriptor.captureID),
+                verdict: .accepted,
+                reason: .duplicateAccepted,
+                issuedAt: now()
+            )
+            return try? WatchTransportEnvelope.encode(receipt, type: .receipt)
+        }
+        return nil
+    }
+
     // MARK: - Remote iPhone Mic commands
 
     /// Processes a remote command synchronously with schema validation and
@@ -337,6 +407,18 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
     }
 
     private func apply(_ event: WatchImportEvent, captureID: UUID) {
+        _ = applyReturningEffects(
+            event,
+            captureID: captureID,
+            suppressSegmentReceiptTransport: false
+        )
+    }
+
+    private func applyReturningEffects(
+        _ event: WatchImportEvent,
+        captureID: UUID,
+        suppressSegmentReceiptTransport: Bool
+    ) -> [WatchImportEffect] {
         let (wasStaged, isStaged, wasTerminal, effects): (Bool, Bool, Bool, [WatchImportEffect]) = withLock {
             var job = jobs[captureID] ?? WatchImportJob(captureID: captureID, now: now())
             let wasStaged = job.state == .staged
@@ -347,13 +429,22 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
             return (wasStaged, isStaged, wasTerminal, effects)
         }
 
-        perform(effects, notifyLocalResult: !wasTerminal)
+        perform(
+            effects,
+            notifyLocalResult: !wasTerminal,
+            suppressSegmentReceiptTransport: suppressSegmentReceiptTransport
+        )
         if !wasStaged, isStaged {
             stagedHandler(captureID)
         }
+        return effects
     }
 
-    private func perform(_ effects: [WatchImportEffect], notifyLocalResult: Bool) {
+    private func perform(
+        _ effects: [WatchImportEffect],
+        notifyLocalResult: Bool,
+        suppressSegmentReceiptTransport: Bool
+    ) {
         var didPersist = false
         for effect in effects {
             switch effect {
@@ -363,6 +454,9 @@ public final class WatchImportSession: WatchTransportReceiver, @unchecked Sendab
                 persistHandler(snapshot)
 
             case .sendReceipt(let receipt):
+                if suppressSegmentReceiptTransport, case .segment = receipt.subject {
+                    continue
+                }
                 send(receipt)
 
             case .sendStatus(let update):

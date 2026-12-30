@@ -468,4 +468,60 @@ final class WatchCaptureReducerTests: XCTestCase {
         XCTAssertNil(record.failureReason)
         XCTAssertEqual(record.result, retriedSummary)
     }
+
+    func testRecordingFinishedAttachesOnWatchTranscriptAndProvidesInstantPreview() {
+        var record = makeRecord()
+        let effects = WatchCaptureReducer.reduce(
+            &record,
+            .recordingFinished(
+                expectedSegmentCount: 0,
+                endedAt: Date(),
+                durationSeconds: 7,
+                onWatchTranscript: "  Buy oat milk on the way home  ",
+                onWatchEngineIdentifier: "tinyasr-watch"
+            )
+        )
+
+        XCTAssertEqual(record.state, .queued)
+        XCTAssertTrue(record.manifest.isFinal)
+        XCTAssertTrue(record.manifest.isTextOnlyOnWatchCapture)
+        XCTAssertEqual(record.manifest.onWatchTranscript, "Buy oat milk on the way home")
+        XCTAssertEqual(record.manifest.onWatchEngineIdentifier, "tinyasr-watch")
+        XCTAssertEqual(record.displayTranscriptPreview, "Buy oat milk on the way home")
+        XCTAssertTrue(record.allSegmentsAccepted)
+        XCTAssertEqual(effects, [.persist, .sendManifest(captureID: record.id)])
+
+        // Authoritative iPhone summary takes precedence over local preview once completed.
+        let cleaned = WatchResultSummary(
+            captureID: record.id,
+            kind: .quickDictation,
+            source: .watch,
+            terminalState: .completed,
+            resolvedTitle: "Quick Dictation",
+            durationSeconds: 7,
+            wordCount: 7,
+            transcriptPreview: "Buy oat milk on the way home."
+        )
+        _ = WatchCaptureReducer.reduce(&record, .resultReceived(cleaned))
+        XCTAssertEqual(record.displayTranscriptPreview, "Buy oat milk on the way home.")
+    }
+
+    func testRecordingFinishedNormalizesWhitespaceOnlyOnWatchTranscriptToNil() {
+        var record = makeRecord()
+        _ = WatchCaptureReducer.reduce(
+            &record,
+            .recordingFinished(
+                expectedSegmentCount: 0,
+                endedAt: Date(),
+                durationSeconds: 1,
+                onWatchTranscript: "  \n\t ",
+                onWatchEngineIdentifier: "tinyasr-watch"
+            )
+        )
+
+        XCTAssertNil(record.manifest.onWatchTranscript)
+        XCTAssertFalse(record.manifest.isTextOnlyOnWatchCapture)
+        XCTAssertFalse(record.allSegmentsAccepted)
+        XCTAssertEqual(record.displayTranscriptPreview, "")
+    }
 }

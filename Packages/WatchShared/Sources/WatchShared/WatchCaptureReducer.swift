@@ -130,8 +130,12 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Whether the final manifest is declared and every expected segment
-    /// has an accepted receipt.
+    /// has an accepted receipt (or the capture is a valid text-only on-Watch
+    /// capture requiring no audio segments).
     public var allSegmentsAccepted: Bool {
+        if manifest.isTextOnlyOnWatchCapture {
+            return true
+        }
         guard
             manifest.isFinal,
             let expected = manifest.expectedFinalSegmentCount,
@@ -139,13 +143,33 @@ public struct WatchCaptureRecord: Codable, Sendable, Equatable, Identifiable {
         else { return false }
         return (0..<expected).allSatisfy { acceptedSegmentIndices.contains($0) }
     }
+
+    /// Best available bounded transcript preview for Watch UI: prefers the
+    /// authoritative iPhone `result?.transcriptPreview` once available,
+    /// falling back to the local `manifest.onWatchTranscript` while syncing.
+    public var displayTranscriptPreview: String {
+        if let resultPreview = result?.transcriptPreview, !resultPreview.isEmpty {
+            return resultPreview
+        }
+        guard let local = manifest.onWatchTranscript, !local.isEmpty else {
+            return ""
+        }
+        return WatchResultSummary.bounded(local, kind: manifest.kind)
+    }
 }
 
 public enum WatchCaptureEvent: Sendable, Equatable {
     /// A segment was durably written on the Watch.
     case segmentFinalized(WatchAudioSegmentDescriptor)
-    /// Recording stopped; the final manifest pins the expected count.
-    case recordingFinished(expectedSegmentCount: Int, endedAt: Date, durationSeconds: Double)
+    /// Recording stopped; the final manifest pins the expected count and
+    /// optionally attaches an on-Watch local transcript for instant feedback.
+    case recordingFinished(
+        expectedSegmentCount: Int,
+        endedAt: Date,
+        durationSeconds: Double,
+        onWatchTranscript: String? = nil,
+        onWatchEngineIdentifier: String? = nil
+    )
     /// A transfer attempt left the Watch (progress signal only).
     case segmentTransferScheduled(index: Int)
     /// The iPhone answered a transfer or import step.
@@ -199,13 +223,26 @@ public enum WatchCaptureReducer {
             record.updatedAt = now
             return [.persist, .sendSegment(captureID: record.id, index: descriptor.index)]
 
-        case .recordingFinished(let expected, let endedAt, let duration):
+        case .recordingFinished(
+            let expected,
+            let endedAt,
+            let duration,
+            let onWatchTranscript,
+            let onWatchEngineIdentifier
+        ):
             guard !record.isRemoteIPhoneCapture else { return [] }
             guard record.state == .recording || record.state == .queued else { return [] }
             record.manifest.isFinal = true
             record.manifest.endedAt = endedAt
             record.manifest.durationSeconds = duration
             record.manifest.expectedFinalSegmentCount = expected
+            if let onWatchTranscript {
+                let trimmed = onWatchTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                record.manifest.onWatchTranscript = trimmed.isEmpty ? nil : trimmed
+            }
+            if let onWatchEngineIdentifier {
+                record.manifest.onWatchEngineIdentifier = onWatchEngineIdentifier
+            }
             // Recording is over: the record now lives in delivery states.
             record.state = record.acceptedSegmentIndices.isEmpty ? .queued : .transferring
             let unsent = record.undispatchedTransferIndices

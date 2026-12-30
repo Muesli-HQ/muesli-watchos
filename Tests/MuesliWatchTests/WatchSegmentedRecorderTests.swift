@@ -297,6 +297,89 @@ final class WatchSegmentedRecorderTests: XCTestCase {
         XCTAssertNotNil(store.segmentData(captureID, index: 0))
     }
 
+    // MARK: - RMS Metering, Empty-Tap Guard & 16 kHz PCM Feed
+
+    func testNormalizedLevelMapsSilenceSpeechAndFullScaleAcrossPerceptualDB() {
+        XCTAssertEqual(WatchSegmentedRecorder.normalizedLevel(fromRMS: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(WatchSegmentedRecorder.normalizedLevel(fromRMS: 0.001), 0, accuracy: 0.0001)
+        let speech = WatchSegmentedRecorder.normalizedLevel(fromRMS: 0.05) // ~-26 dB
+        XCTAssertGreaterThan(speech, 0.45)
+        XCTAssertLessThan(speech, 0.65)
+        XCTAssertEqual(WatchSegmentedRecorder.normalizedLevel(fromRMS: 0.8), 1.0, accuracy: 0.0001)
+    }
+
+    func testAudioLevelMeterThrottlesAndAppliesAttackDecay() {
+        var meter = WatchAudioLevelMeter()
+        let first = meter.ingest(rawLevel: 0.8, at: 1.0)
+        XCTAssertNotNil(first)
+        XCTAssertEqual(first ?? 0, 0.52, accuracy: 0.01) // 0.65 attack from 0
+        XCTAssertTrue(meter.hasDetectedSpeech)
+
+        // Within 15 Hz window (0.02s later): throttled, returns nil.
+        XCTAssertNil(meter.ingest(rawLevel: 0.9, at: 1.02))
+
+        // After throttle interval with silence: decays smoothly rather than snapping to 0.
+        let decayed = meter.ingest(rawLevel: 0.0, at: 1.10)
+        XCTAssertNotNil(decayed)
+        XCTAssertGreaterThan(decayed ?? 0, 0.3)
+        XCTAssertLessThan(decayed ?? 1, 0.8)
+    }
+
+    func testRecorderEmitsAudioLevelsMetricsAnd16kSamples() throws {
+        let backend = MockAudioCaptureBackend()
+        let recorder = WatchSegmentedRecorder(
+            store: store,
+            segmentDuration: 10.0,
+            minimumDuration: 0.35,
+            backend: backend,
+            observeSessionNotifications: false
+        )
+        let collector = RecorderEventCollector()
+        recorder.onSegmentFinalized = { collector.recordSegment($0) }
+        recorder.onAudioLevel = { collector.recordLevel($0) }
+        recorder.onPCM16kSamples = { collector.recordPCMSamples($0.count) }
+
+        let captureID = UUID()
+        try recorder.start(captureID: captureID)
+        backend.emitSineWave(sampleRate: 48_000, duration: 0.5, chunkFrames: 4800)
+
+        let metrics = recorder.stopWithMetrics()
+
+        XCTAssertEqual(metrics.segmentCount, 1)
+        XCTAssertGreaterThanOrEqual(metrics.capturedDuration, 0.45)
+        XCTAssertGreaterThan(metrics.peakAudioLevel, 0.5)
+        XCTAssertTrue(metrics.hasDetectedSpeech)
+        XCTAssertFalse(collector.levels.isEmpty)
+        XCTAssertGreaterThan(collector.totalPCMSamples, 6000)
+    }
+
+    func testMinimumDurationGuardDiscardsUltraShortAccidentalTap() throws {
+        let backend = MockAudioCaptureBackend()
+        let recorder = WatchSegmentedRecorder(
+            store: store,
+            segmentDuration: 10.0,
+            minimumDuration: 0.35,
+            backend: backend,
+            observeSessionNotifications: false
+        )
+        let collector = RecorderEventCollector()
+        recorder.onSegmentFinalized = { collector.recordSegment($0) }
+
+        let captureID = UUID()
+        try recorder.start(captureID: captureID)
+        backend.emitSineWave(sampleRate: 48_000, duration: 0.1, chunkFrames: 4800)
+
+        let metrics = recorder.stopWithMetrics()
+
+        XCTAssertEqual(metrics.segmentCount, 0)
+        XCTAssertLessThan(metrics.capturedDuration, 0.35)
+        XCTAssertTrue(collector.segments.isEmpty)
+        XCTAssertNil(
+            store.segmentData(captureID, index: 0),
+            "ultra-short accidental tap should clean up its temporary segment file"
+        )
+    }
+
     func testRouteChangeRestartsBackendWithoutSplittingSegment() throws {
         let backend = MockAudioCaptureBackend()
         let recorder = WatchSegmentedRecorder(
@@ -507,6 +590,8 @@ private final class RecorderEventCollector: @unchecked Sendable {
     private var _segments: [WatchAudioSegmentDescriptor] = []
     private var _errors: [String] = []
     private var _interruptions: [Bool] = []
+    private var _levels: [Double] = []
+    private var _totalPCMSamples = 0
 
     var segments: [WatchAudioSegmentDescriptor] {
         lock.lock()
@@ -518,6 +603,18 @@ private final class RecorderEventCollector: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return _errors
+    }
+
+    var levels: [Double] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _levels
+    }
+
+    var totalPCMSamples: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _totalPCMSamples
     }
 
     func recordSegment(_ descriptor: WatchAudioSegmentDescriptor) {
@@ -535,6 +632,18 @@ private final class RecorderEventCollector: @unchecked Sendable {
     func recordInterruption(_ interrupted: Bool) {
         lock.lock()
         _interruptions.append(interrupted)
+        lock.unlock()
+    }
+
+    func recordLevel(_ level: Double) {
+        lock.lock()
+        _levels.append(level)
+        lock.unlock()
+    }
+
+    func recordPCMSamples(_ count: Int) {
+        lock.lock()
+        _totalPCMSamples += count
         lock.unlock()
     }
 

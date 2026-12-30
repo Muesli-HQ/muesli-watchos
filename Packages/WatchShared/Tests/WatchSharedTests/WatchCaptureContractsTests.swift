@@ -185,4 +185,78 @@ final class WatchCaptureContractsTests: XCTestCase {
         let decoded = try envelope.decode(WatchCaptureManifest.self)
         XCTAssertEqual(decoded.startedAt.timeIntervalSince1970, date.timeIntervalSince1970, accuracy: 0.001)
     }
+
+    func testManifestOnWatchTranscriptRoundTripAndTextOnlyDetection() throws {
+        let textOnly = WatchCaptureManifest(
+            captureID: UUID(),
+            kind: .quickDictation,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_008),
+            durationSeconds: 8,
+            source: .watch,
+            expectedFinalSegmentCount: 0,
+            isFinal: true,
+            onWatchTranscript: "Pick up coffee beans",
+            onWatchEngineIdentifier: "tinyasr-watch-v1"
+        )
+        XCTAssertTrue(textOnly.hasNonEmptyOnWatchTranscript)
+        XCTAssertTrue(textOnly.isTextOnlyOnWatchCapture)
+        XCTAssertFalse(textOnly.hasAudioSegments)
+
+        let envelope = try WatchTransportEnvelope.encode(textOnly, type: .manifest)
+        XCTAssertEqual(try envelope.decode(WatchCaptureManifest.self), textOnly)
+
+        // Hybrid manifest (audio + local transcript) still has audio segments.
+        let hybrid = WatchCaptureManifest(
+            captureID: UUID(),
+            kind: .quickDictation,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_008),
+            durationSeconds: 8,
+            source: .watch,
+            expectedFinalSegmentCount: 1,
+            isFinal: true,
+            onWatchTranscript: "Pick up coffee beans",
+            onWatchEngineIdentifier: "tinyasr-watch-v1"
+        )
+        XCTAssertTrue(hybrid.hasNonEmptyOnWatchTranscript)
+        XCTAssertFalse(hybrid.isTextOnlyOnWatchCapture)
+        XCTAssertTrue(hybrid.hasAudioSegments)
+
+        // Zero-segment manifest with nil or whitespace-only transcript is NOT text-only.
+        let emptyZero = WatchCaptureManifest(
+            captureID: UUID(),
+            kind: .quickDictation,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_002),
+            durationSeconds: 2,
+            source: .watch,
+            expectedFinalSegmentCount: 0,
+            isFinal: true,
+            onWatchTranscript: "   \n  "
+        )
+        XCTAssertFalse(emptyZero.hasNonEmptyOnWatchTranscript)
+        XCTAssertFalse(emptyZero.isTextOnlyOnWatchCapture)
+        XCTAssertTrue(emptyZero.hasAudioSegments)
+    }
+
+    func testLegacyManifestJSONDecodesWithoutOnWatchTranscriptFields() throws {
+        let manifest = TestFixtures.manifest(
+            captureID: UUID(),
+            kind: .quickDictation,
+            isFinal: true,
+            expectedSegments: 1
+        )
+        let encoded = try WatchCoders.encoder.encode(manifest)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        json.removeValue(forKey: "onWatchTranscript")
+        json.removeValue(forKey: "onWatchEngineIdentifier")
+        let legacyData = try JSONSerialization.data(withJSONObject: json)
+
+        let decoded = try WatchCoders.decoder.decode(WatchCaptureManifest.self, from: legacyData)
+        XCTAssertEqual(decoded.captureID, manifest.captureID)
+        XCTAssertNil(decoded.onWatchTranscript)
+        XCTAssertNil(decoded.onWatchEngineIdentifier)
+        XCTAssertTrue(decoded.hasAudioSegments)
+    }
 }

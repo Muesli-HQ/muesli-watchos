@@ -65,10 +65,20 @@ targets: [
   use reachable `sendMessage` with an explicit `WatchRemoteCommandAck` reply
   (never queued reliably offline) and `commandID` idempotency deduplication;
   stop/cancel commands fall back to `transferUserInfo` if reachability drops.
-- **Watch Connectivity channels:** `transferFile` for audio segments,
-  `transferUserInfo` for manifests/receipts/results/history-sync/re-requests/fallback
-  commands, `updateApplicationContext` for replaceable phone availability, and
-  `sendMessage` (+ reply handler) for reachable remote commands.
+- **Watch Connectivity channels:** `sendMessageData` with compact binary
+  `WatchFastFileFrame` (`MWF1`, up to 256 KiB) for sub-second reachable Quick
+  Note segments with transparent fallback to `transferFile` for large/offline
+  segments; `sendMessage` with `transferUserInfo` fallback for final manifests;
+  `transferUserInfo` for receipts/results/history-sync/re-requests/fallback
+  stop-cancel commands; `updateApplicationContext` for replaceable phone
+  availability; and `sendMessage` (+ reply handler) for reachable remote
+  commands.
+- **Optional on-Watch local transcript:** `WatchCaptureManifest` supports
+  optional `onWatchTranscript` and `onWatchEngineIdentifier` fields for local
+  Quick Note transcription (either hybrid with audio segments or text-only
+  with `expectedFinalSegmentCount == 0` and non-empty `onWatchTranscript`,
+  while still blocking zero-segment manifests without a transcript from
+  staging).
 - **Watch history:** Up to 20 most recent Watch-originated captures (including
   remote iPhone captures via `WatchHistorySync` or individual `WatchResultSummary`
   upserts); `<= 600` transcript characters for quick notes; title, duration,

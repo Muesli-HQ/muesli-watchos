@@ -16,6 +16,22 @@ enum FakeTranscriptionService {
         let duration = job.manifest?.durationSeconds ?? 0
         let segments = job.verifiedSegments.count
 
+        if let localTranscript = job.manifest?.onWatchTranscript?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !localTranscript.isEmpty
+        {
+            return WatchResultSummary(
+                captureID: job.captureID,
+                kind: kind,
+                source: job.manifest?.source ?? .watch,
+                terminalState: .completed,
+                resolvedTitle: title,
+                durationSeconds: duration,
+                wordCount: localTranscript.split(separator: " ").count,
+                transcriptPreview: localTranscript
+            )
+        }
+
         let transcript = """
         [LOCAL PLACEHOLDER — harness fake, not real inference] \
         This \(kind == .meeting ? "meeting" : "quick note") was captured on Apple Watch, \
