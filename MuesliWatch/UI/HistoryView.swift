@@ -8,28 +8,38 @@ struct HistoryView: View {
     @EnvironmentObject private var coordinator: WatchCaptureCoordinator
 
     var body: some View {
-        List(coordinator.history) { record in
-            CaptureRow(record: record)
-                .listRowBackground(Color.clear)
-        }
-        .listStyle(.carousel)
-        .overlay {
+        Group {
             if coordinator.history.isEmpty {
-                VStack(spacing: MuesliWatchTheme.spacing8) {
+                VStack(spacing: 6) {
                     Image("MuesliAppIcon")
                         .resizable()
-                        .frame(width: 32, height: 32)
+                        .frame(width: 34, height: 34)
                         .clipShape(RoundedRectangle(
                             cornerRadius: MuesliWatchTheme.cornerSmall,
                             style: .continuous
                         ))
                     Text("No captures yet")
-                        .font(MuesliWatchTheme.callout())
-                        .foregroundStyle(MuesliWatchTheme.textSecondary)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(MuesliWatchTheme.textPrimary)
+                    Text("Record a note or meeting")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(MuesliWatchTheme.textTertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 8)
+            } else {
+                List(coordinator.history) { record in
+                    CaptureRow(record: record)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
+                }
+                .listStyle(.carousel)
             }
         }
-        .background(MuesliWatchTheme.backgroundBase)
+        .navigationTitle("History")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -38,31 +48,33 @@ private struct CaptureRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: MuesliWatchTheme.spacing4) {
-            HStack {
+            HStack(spacing: 4) {
                 Text(title)
-                    .font(MuesliWatchTheme.headline())
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(MuesliWatchTheme.textPrimary)
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: 4)
                 statusChip
             }
             Text(detailLine)
-                .font(MuesliWatchTheme.caption())
+                .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(MuesliWatchTheme.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             if let preview = transcriptPreview, !preview.isEmpty {
                 Text(preview)
-                    .font(MuesliWatchTheme.callout())
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(MuesliWatchTheme.textSecondary)
                     .lineLimit(4)
-                    .padding(.top, MuesliWatchTheme.spacing4)
+                    .padding(.top, 2)
             } else if record.state == .failed, let reason = record.failureReason, !reason.isEmpty {
                 Text(reason)
-                    .font(MuesliWatchTheme.caption())
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(MuesliWatchTheme.destructive)
                     .lineLimit(2)
             }
         }
-        .padding(MuesliWatchTheme.spacing8)
+        .padding(8)
         .muesliWatchSurface(
             cornerRadius: MuesliWatchTheme.cornerSmall,
             tint: statusTint
@@ -98,10 +110,10 @@ private struct CaptureRow: View {
 
     private var statusChip: some View {
         Text(statusLabel)
-            .font(MuesliWatchTheme.captionMedium())
+            .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(statusTint)
-            .padding(.horizontal, MuesliWatchTheme.spacing8)
-            .padding(.vertical, MuesliWatchTheme.spacing4 / 2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
             .background(statusTint.opacity(0.14), in: Capsule())
     }
 

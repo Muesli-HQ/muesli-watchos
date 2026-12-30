@@ -1,9 +1,9 @@
 import SwiftUI
 import WatchShared
 
-/// The capture surface: Muesli's record button, kind & microphone selectors,
-/// safe meeting stop guard, elapsed time, queue state, and truthful status
-/// banners. Watch Microphone is always the default, offline-capable path.
+/// The capture surface: Muesli's hero record button, compact kind & microphone
+/// segmented pills, safe meeting stop guard, elapsed time, and concise status
+/// line. Watch Microphone is always the default, offline-capable path.
 struct RecordView: View {
     @EnvironmentObject private var coordinator: WatchCaptureCoordinator
     @State private var kind: WatchCaptureKind = .quickDictation
@@ -13,21 +13,29 @@ struct RecordView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: MuesliWatchTheme.spacing12) {
-                header
+            VStack(spacing: MuesliWatchTheme.spacing8) {
                 recordButton
+                    .padding(.top, 2)
+
                 if let active = coordinator.activeRecording {
                     activeControls(for: active)
                 } else {
-                    kindPicker
-                    microphoneSelector
+                    VStack(spacing: 6) {
+                        kindSelector
+                        microphoneSelector
+                    }
                 }
-                statusArea
+
+                if hasAdditionalStatusContent {
+                    statusArea
+                }
             }
-            .padding(.horizontal, MuesliWatchTheme.spacing12)
-            .padding(.vertical, MuesliWatchTheme.spacing8)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 4)
         }
-        .background(MuesliWatchTheme.backgroundBase)
+        .scrollBounceBehavior(.basedOnSize)
+        .navigationTitle("Muesli")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
             "Stop meeting?",
             isPresented: $showStopMeetingConfirmation,
@@ -56,23 +64,7 @@ struct RecordView: View {
         }
     }
 
-    // MARK: - Header & Primary Action
-
-    private var header: some View {
-        HStack(spacing: MuesliWatchTheme.spacing8) {
-            Image("MuesliAppIcon")
-                .resizable()
-                .frame(width: 20, height: 20)
-                .clipShape(RoundedRectangle(
-                    cornerRadius: MuesliWatchTheme.cornerSmall / 2,
-                    style: .continuous
-                ))
-            Text("Muesli")
-                .font(MuesliWatchTheme.title3())
-                .foregroundStyle(MuesliWatchTheme.textPrimary)
-            Spacer()
-        }
-    }
+    // MARK: - Primary Record Control
 
     private var canStartCurrentSelection: Bool {
         guard !coordinator.isStartingRemoteCapture else { return false }
@@ -108,15 +100,20 @@ struct RecordView: View {
         } label: {
             ZStack {
                 Circle()
+                    .fill(ringColor(isRecording: isRecording, isDisabled: isDisabled))
+                    .frame(width: 72, height: 72)
+
+                Circle()
                     .fill(buttonFillColor(isRecording: isRecording, isDisabled: isDisabled))
-                    .frame(width: 64, height: 64)
-                    .shadow(color: .black.opacity(0.22), radius: 8, x: 0, y: 4)
+                    .frame(width: 60, height: 60)
+                    .shadow(color: .black.opacity(0.28), radius: 6, x: 0, y: 3)
+
                 if coordinator.isStartingRemoteCapture {
                     ProgressView()
                         .tint(MuesliWatchTheme.textPrimary)
                 } else {
                     Image(systemName: primaryButtonIcon(isRecording: isRecording))
-                        .font(.system(size: 24, weight: .semibold))
+                        .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(
                             isDisabled ? MuesliWatchTheme.textTertiary : MuesliWatchTheme.textPrimary
                         )
@@ -127,6 +124,16 @@ struct RecordView: View {
         .disabled(isDisabled)
         .applyQuickNotePrimaryHandGesture(enabled: quickNoteDoubleTapEnabled)
         .accessibilityLabel(primaryAccessibilityLabel(isRecording: isRecording))
+    }
+
+    private func ringColor(isRecording: Bool, isDisabled: Bool) -> Color {
+        if isRecording {
+            return MuesliWatchTheme.destructive.opacity(0.22)
+        }
+        if isDisabled {
+            return MuesliWatchTheme.surfacePrimary.opacity(0.35)
+        }
+        return MuesliWatchTheme.brandBlue.opacity(0.18)
     }
 
     private func buttonFillColor(isRecording: Bool, isDisabled: Bool) -> Color {
@@ -157,21 +164,52 @@ struct RecordView: View {
         return "Start \(kindName) on \(micName)"
     }
 
-    // MARK: - Selectors
+    // MARK: - Compact 2-Pill Selectors
 
-    private var kindPicker: some View {
-        Picker("Capture kind", selection: $kind) {
-            Text("Quick Note").tag(WatchCaptureKind.quickDictation)
-            Text("Meeting").tag(WatchCaptureKind.meeting)
+    private var kindSelector: some View {
+        HStack(spacing: 6) {
+            kindPill(title: "Quick Note", target: .quickDictation)
+            kindPill(title: "Meeting", target: .meeting)
         }
-        .pickerStyle(.inline)
-        .labelsHidden()
-        .tint(MuesliWatchTheme.brandBlue)
+    }
+
+    private func kindPill(title: String, target: WatchCaptureKind) -> some View {
+        let isSelected = kind == target
+        return Button {
+            kind = target
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 6)
+                .foregroundStyle(
+                    isSelected ? MuesliWatchTheme.textPrimary : MuesliWatchTheme.textSecondary
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            isSelected
+                                ? MuesliWatchTheme.brandBlue.opacity(0.24)
+                                : MuesliWatchTheme.surfacePrimary.opacity(0.65)
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? MuesliWatchTheme.brandBlue : MuesliWatchTheme.surfaceBorder,
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private var microphoneSelector: some View {
-        VStack(alignment: .leading, spacing: MuesliWatchTheme.spacing4) {
-            HStack(spacing: MuesliWatchTheme.spacing8) {
+        VStack(spacing: 4) {
+            HStack(spacing: 6) {
                 micPill(
                     source: .watch,
                     icon: "applewatch",
@@ -183,15 +221,17 @@ struct RecordView: View {
                     enabled: coordinator.canOfferRemoteMicrophone
                 )
             }
+
             Text(coordinator.remoteMicrophoneStatusDescription)
-                .font(MuesliWatchTheme.caption())
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(
                     coordinator.canOfferRemoteMicrophone
                         ? MuesliWatchTheme.syncGreen
                         : MuesliWatchTheme.textTertiary
                 )
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .multilineTextAlignment(.center)
         }
     }
 
@@ -207,23 +247,30 @@ struct RecordView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                 Text(source.title)
-                    .font(MuesliWatchTheme.captionMedium())
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5)
+            .padding(.horizontal, 6)
             .foregroundStyle(
                 !enabled
                     ? MuesliWatchTheme.textTertiary
                     : (isSelected ? MuesliWatchTheme.textPrimary : MuesliWatchTheme.textSecondary)
             )
             .background(
-                RoundedRectangle(cornerRadius: MuesliWatchTheme.cornerSmall, style: .continuous)
-                    .fill(isSelected ? MuesliWatchTheme.surfaceSelected : MuesliWatchTheme.surfacePrimary.opacity(0.6))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? MuesliWatchTheme.brandBlue.opacity(0.24)
+                            : MuesliWatchTheme.surfacePrimary.opacity(0.65)
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: MuesliWatchTheme.cornerSmall, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(
                         isSelected ? MuesliWatchTheme.brandBlue : MuesliWatchTheme.surfaceBorder,
                         lineWidth: 1
@@ -232,32 +279,42 @@ struct RecordView: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled ? 1.0 : 0.55)
+        .opacity(enabled ? 1.0 : 0.52)
     }
 
     // MARK: - Active Recording Controls
 
     @ViewBuilder
     private func activeControls(for active: WatchCaptureCoordinator.ActiveRecording) -> some View {
-        VStack(spacing: MuesliWatchTheme.spacing4) {
+        VStack(spacing: 4) {
             TimelineView(.periodic(from: active.startedAt, by: 1)) { context in
                 Text(elapsedString(from: active.startedAt, to: context.date))
-                    .font(MuesliWatchTheme.headline())
+                    .font(.system(.title3, design: .rounded, weight: .semibold))
                     .foregroundStyle(MuesliWatchTheme.brandBlue)
                     .monospacedDigit()
             }
 
-            Label(
-                active.isRemoteIPhone ? "iPhone Mic" : "Watch Mic",
-                systemImage: active.isRemoteIPhone ? "iphone" : "applewatch"
-            )
-            .font(MuesliWatchTheme.captionMedium())
+            HStack(spacing: 4) {
+                Image(systemName: active.isRemoteIPhone ? "iphone" : "applewatch")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(activeDeviceAndKindLabel(for: active))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
             .foregroundStyle(MuesliWatchTheme.textPrimary)
 
-            Text(activeStatusText(for: active))
-                .font(MuesliWatchTheme.caption())
-                .foregroundStyle(MuesliWatchTheme.textSecondary)
-                .multilineTextAlignment(.center)
+            if let hint = activeStatusHint(for: active) {
+                Text(hint)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(
+                        coordinator.isRecordingInterrupted
+                            ? MuesliWatchTheme.destructive
+                            : MuesliWatchTheme.textSecondary
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
 
             if active.isRemoteIPhone {
                 Button(role: .destructive) {
@@ -268,66 +325,78 @@ struct RecordView: View {
                     }
                 } label: {
                     Text("Cancel")
-                        .font(MuesliWatchTheme.captionMedium())
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.bordered)
                 .tint(MuesliWatchTheme.destructive)
-                .padding(.top, MuesliWatchTheme.spacing4)
+                .padding(.top, 2)
             }
         }
     }
 
-    private func activeStatusText(for active: WatchCaptureCoordinator.ActiveRecording) -> String {
+    private func activeDeviceAndKindLabel(for active: WatchCaptureCoordinator.ActiveRecording) -> String {
+        let mic = active.isRemoteIPhone ? "iPhone" : "Watch"
+        let kindLabel = active.kind == .meeting ? "Meeting" : "Quick Note"
+        return "\(mic) · \(kindLabel)"
+    }
+
+    private func activeStatusHint(for active: WatchCaptureCoordinator.ActiveRecording) -> String? {
         if coordinator.isRecordingInterrupted {
-            return "Interrupted — waiting to resume…"
+            return "Interrupted · resuming…"
         }
         if active.isRemoteIPhone {
             if coordinator.isRemoteStopQueued {
                 return "Stop queued for iPhone…"
             }
-            return active.kind == .meeting
-                ? "Recording meeting on iPhone…"
-                : "Recording quick note on iPhone…"
+            return active.kind == .meeting ? "Tap Stop to confirm" : nil
         }
-        return active.kind == .meeting
-            ? "Recording meeting… (tap Stop to confirm)"
-            : "Recording quick note…"
+        return active.kind == .meeting ? "Tap Stop to confirm" : nil
     }
 
-    // MARK: - Status & Banners
+    // MARK: - Additional Status & Banners
+
+    private var hasAdditionalStatusContent: Bool {
+        coordinator.isStartingRemoteCapture
+            || coordinator.remoteFallbackBanner != nil
+            || coordinator.statusBanner != nil
+            || (coordinator.activeRecording == nil && coordinator.pendingCount > 0)
+            || coordinator.permissionDenied
+            || !coordinator.warnings.isEmpty
+    }
 
     @ViewBuilder
     private var statusArea: some View {
-        VStack(spacing: MuesliWatchTheme.spacing8) {
+        VStack(spacing: 6) {
             if coordinator.isStartingRemoteCapture {
                 Text("Starting on iPhone…")
-                    .font(MuesliWatchTheme.captionMedium())
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(MuesliWatchTheme.brandBlue)
+                    .lineLimit(1)
             }
 
             if let fallback = coordinator.remoteFallbackBanner {
-                VStack(spacing: MuesliWatchTheme.spacing4) {
+                VStack(spacing: 4) {
                     Label(fallback, systemImage: "exclamationmark.triangle.fill")
-                        .font(MuesliWatchTheme.caption())
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(MuesliWatchTheme.textPrimary)
                         .multilineTextAlignment(.center)
-                    HStack(spacing: MuesliWatchTheme.spacing8) {
+                    HStack(spacing: 6) {
                         if coordinator.isPhoneReachable, coordinator.activeRecording?.isRemoteIPhone == true {
                             Button("Retry Stop") {
                                 coordinator.stopRemoteCapture()
                             }
-                            .font(MuesliWatchTheme.captionMedium())
+                            .font(.system(size: 11, weight: .semibold))
                             .buttonStyle(.bordered)
                             .tint(MuesliWatchTheme.brandBlue)
                         }
                         Button("Dismiss") {
                             coordinator.dismissRemoteFallbackState()
                         }
-                        .font(MuesliWatchTheme.captionMedium())
+                        .font(.system(size: 11, weight: .semibold))
                         .buttonStyle(.bordered)
                     }
                 }
-                .padding(MuesliWatchTheme.spacing8)
+                .padding(8)
                 .muesliWatchSurface(
                     cornerRadius: MuesliWatchTheme.cornerSmall,
                     tint: MuesliWatchTheme.destructive
@@ -336,19 +405,22 @@ struct RecordView: View {
 
             if let banner = coordinator.statusBanner {
                 Text(banner)
-                    .font(MuesliWatchTheme.caption())
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(MuesliWatchTheme.textSecondary)
                     .multilineTextAlignment(.center)
             }
 
             if coordinator.activeRecording == nil, coordinator.pendingCount > 0 {
                 Label(
-                    "\(coordinator.pendingCount) capture\(coordinator.pendingCount == 1 ? "" : "s") waiting for iPhone",
+                    "\(coordinator.pendingCount) waiting for iPhone",
                     systemImage: "iphone.radiowaves.left.and.right"
                 )
-                .font(MuesliWatchTheme.captionMedium())
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(MuesliWatchTheme.textSecondary)
-                .padding(MuesliWatchTheme.spacing8)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
                 .muesliWatchSurface(
                     cornerRadius: MuesliWatchTheme.cornerSmall,
                     tint: MuesliWatchTheme.brandBlue
@@ -356,15 +428,15 @@ struct RecordView: View {
             }
 
             if coordinator.permissionDenied {
-                Text("Microphone access is off. Enable it in Settings to record.")
-                    .font(MuesliWatchTheme.caption())
+                Text("Microphone access is off. Enable it in Settings.")
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(MuesliWatchTheme.destructive)
                     .multilineTextAlignment(.center)
             }
 
             ForEach(coordinator.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
-                    .font(MuesliWatchTheme.caption())
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(MuesliWatchTheme.textSecondary)
                     .multilineTextAlignment(.center)
             }

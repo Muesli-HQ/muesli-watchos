@@ -8,7 +8,6 @@ struct MuesliWatchApp: App {
         WindowGroup {
             WatchRootView()
                 .environmentObject(coordinator)
-                .background(MuesliWatchTheme.backgroundBase)
         }
         .backgroundTask(.watchConnectivity) {
             await coordinator.handleWatchConnectivityBackgroundTask()

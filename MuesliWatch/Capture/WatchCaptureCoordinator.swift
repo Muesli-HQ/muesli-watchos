@@ -173,30 +173,30 @@ final class WatchCaptureCoordinator: ObservableObject {
 
     var remoteMicrophoneStatusDescription: String {
         if canOfferRemoteMicrophone {
-            return "iPhone mic ready"
+            return "iPhone ready"
         }
         guard let availability else {
             return isPhoneReachable
-                ? "Open Muesli on iPhone to enable iPhone mic"
-                : "iPhone mic unavailable — iPhone not reachable"
+                ? "Open Muesli on iPhone"
+                : "Offline · queues on Watch"
         }
         if !isPhoneReachable || !availability.isReachable {
-            return "iPhone mic unavailable — iPhone not reachable"
+            return "Offline · queues on Watch"
         }
         if availability.activeCaptureID != nil {
-            return "iPhone mic busy — recording active on iPhone"
+            return "iPhone busy · queues on Watch"
         }
         switch availability.microphoneReadiness {
         case .ready:
-            return "iPhone mic ready"
+            return "iPhone ready"
         case .recorderBusy:
-            return "iPhone mic busy — recording in progress"
+            return "iPhone busy · queues on Watch"
         case .engineBusy:
-            return "iPhone busy — transcription in progress"
+            return "iPhone transcribing"
         case .microphoneUnauthorized:
-            return "Enable Microphone permission on iPhone"
+            return "Allow iPhone mic access"
         case .unavailable:
-            return "Open Muesli on iPhone to use iPhone mic"
+            return "Open Muesli on iPhone"
         }
     }
 
